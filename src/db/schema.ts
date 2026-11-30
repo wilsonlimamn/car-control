@@ -122,7 +122,27 @@ export function normalizeSettingsMap(map: Record<string, string>): AppSettings {
   }
 
   const githubRepo = map.githubRepo || defaultRepo;
-  return { theme, bgStyle, githubRepo };
+  const gpsEnabled = map.gpsEnabled === '1' || map.gpsEnabled === 'true';
+
+  const parsedFactor = Number(map.gpsCalibrationFactor);
+  const gpsCalibrationFactor =
+    Number.isFinite(parsedFactor) && parsedFactor > 0
+      ? Math.min(1.1, Math.max(0.95, parsedFactor))
+      : 1.0;
+
+  const gpsLastKmAt = map.gpsLastKmAt && map.gpsLastKmAt.trim() ? map.gpsLastKmAt.trim() : null;
+  const parsedLastVeh = map.gpsLastKmVehicleId ? Number(map.gpsLastKmVehicleId) : NaN;
+  const gpsLastKmVehicleId = Number.isFinite(parsedLastVeh) && parsedLastVeh > 0 ? parsedLastVeh : null;
+
+  return {
+    theme,
+    bgStyle,
+    githubRepo,
+    gpsEnabled,
+    gpsCalibrationFactor,
+    gpsLastKmAt,
+    gpsLastKmVehicleId,
+  };
 }
 
 export function hasSqliteMagicHeader(bytes: Uint8Array): boolean {

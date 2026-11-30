@@ -1,7 +1,7 @@
 {
   "legacyBrowsers": "chrome >= 50, android >= 5",
-  "modernBrowsers": "chrome >= 87",
+  "modernBrowsers": "chrome >= 64",
   "cssTarget": "chrome50",
-  "esTarget": "es2015",
+  "esTarget": "es2017",
   "minTestedChromium": 50
 }

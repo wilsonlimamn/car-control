@@ -61,7 +61,8 @@ export default defineConfig(() => {
       react(),
       legacy({
         targets: legacyTargets,
-        modernPolyfills: false,
+        modernTargets: buildTarget.modernBrowsers,
+        modernPolyfills: true,
         polyfills: true,
         renderLegacyChunks: true,
       }),
@@ -175,7 +176,6 @@ export default defineConfig(() => {
       },
     },
     build: {
-      target: buildTarget.esTarget,
       cssTarget: buildTarget.cssTarget,
       cssMinify: 'esbuild' as const,
       modulePreload: false,

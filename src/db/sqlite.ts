@@ -1,9 +1,11 @@
-import { AppSettings, CategoryType, MaintenanceRecord, Part, Vehicle } from '../types';
+import { AppSettings, CategoryType, MaintenanceRecord, Part, TripOrigin, TripRecord, Vehicle } from '../types';
 import { recordBootStep } from '../utils/diagnostics';
 import {
   AutoBackupEntry,
+  deletePreMigrationBackup,
   getCachedLastBackupInfo,
   listAutoBackups,
+  listPreMigrationBackups,
   markManualFactoryReset,
   restoreFromAutoBackup,
   runImmediateAutoBackup,
@@ -12,7 +14,7 @@ import {
 } from './backupManager';
 import { readSavedStorageMeta } from './legacyIndexedDb';
 import { buildCsvReport } from './schema';
-import { DataStore, PersistenceStatus } from './types';
+import { AppSettingKey, DataStore, PersistenceStatus } from './types';
 
 let activeStore: DataStore | null = null;
 let storeInitPromise: Promise<DataStore> | null = null;
@@ -164,14 +166,71 @@ export async function updateVehicle(
   avgConsumption?: number
 ): Promise<void> {
   const store = await getReadyStore();
+  let previousKm: number | null = null;
+  if (km !== undefined) {
+    const list = await store.getVehicles();
+    previousKm = list.find((v) => v.id === vehicleId)?.current_km ?? null;
+  }
   await store.updateVehicle(vehicleId, name, plate, km, tankCapacity, avgConsumption);
+  if (km !== undefined && previousKm !== null && km !== previousKm) {
+    await store.updateSetting('gpsLastKmAt', '');
+    notifyManualKmListeners(vehicleId, km);
+  }
   scheduleAutoBackup(store);
+}
+
+const manualKmListeners: Array<(vehicleId: number, newKm: number) => void> = [];
+
+export function subscribeManualKmChange(cb: (vehicleId: number, newKm: number) => void): () => void {
+  manualKmListeners.push(cb);
+  return () => {
+    const idx = manualKmListeners.indexOf(cb);
+    if (idx !== -1) manualKmListeners.splice(idx, 1);
+  };
+}
+
+function notifyManualKmListeners(vehicleId: number, newKm: number): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem('car_control_gps_pending_km_m_v1', '0');
+      const rawTrip = localStorage.getItem('car_control_gps_active_trip_v1');
+      if (rawTrip) {
+        const parsed = JSON.parse(rawTrip) as { vehicleId?: number; calibratedBufferM?: number };
+        if (parsed && parsed.vehicleId === vehicleId) {
+          parsed.calibratedBufferM = 0;
+          localStorage.setItem('car_control_gps_active_trip_v1', JSON.stringify(parsed));
+        }
+      }
+    }
+  } catch {
+    // Ignore localStorage unavailability
+  }
+  for (const cb of manualKmListeners) {
+    try {
+      cb(vehicleId, newKm);
+    } catch {
+      // Ignore
+    }
+  }
 }
 
 export async function updateVehicleKm(vehicleId: number, newKm: number): Promise<void> {
   const store = await getReadyStore();
   await store.updateVehicleKm(vehicleId, newKm);
+  await store.updateSetting('gpsLastKmAt', '');
+  notifyManualKmListeners(vehicleId, newKm);
   scheduleAutoBackup(store);
+}
+
+export async function applyGpsKmIncrement(
+  vehicleId: number,
+  kmToAdd: number,
+  updatedAtIso: string
+): Promise<number> {
+  const store = await getReadyStore();
+  const nextKm = await store.applyGpsKmIncrement(vehicleId, kmToAdd, updatedAtIso);
+  scheduleAutoBackup(store);
+  return nextKm;
 }
 
 export async function updateFuelLevel(vehicleId: number, fuelLevel: number): Promise<void> {
@@ -264,12 +323,49 @@ export async function getSettings(): Promise<AppSettings> {
 }
 
 export async function updateSetting(
-  key: 'theme' | 'bgStyle' | 'githubRepo',
+  key: AppSettingKey,
   val: string
 ): Promise<void> {
   const store = await getReadyStore();
   await store.updateSetting(key, val);
   scheduleAutoBackup(store);
+}
+
+export async function createTrip(
+  veiculoId: number,
+  inicio: string,
+  origem: TripOrigin
+): Promise<number> {
+  const store = await getReadyStore();
+  return store.createTrip(veiculoId, inicio, origem);
+}
+
+export async function updateTripProgress(
+  tripId: number,
+  distanciaM: number,
+  velMaxKmh: number,
+  velMediaKmh: number,
+  fim: string | null = null
+): Promise<void> {
+  const store = await getReadyStore();
+  await store.updateTripProgress(tripId, distanciaM, velMaxKmh, velMediaKmh, fim);
+}
+
+export async function finishTrip(
+  tripId: number,
+  fim: string,
+  distanciaM: number,
+  velMaxKmh: number,
+  velMediaKmh: number
+): Promise<void> {
+  const store = await getReadyStore();
+  await store.finishTrip(tripId, fim, distanciaM, velMaxKmh, velMediaKmh);
+  scheduleAutoBackup(store);
+}
+
+export async function getTrips(veiculoId: number, limit = 20): Promise<TripRecord[]> {
+  const store = await getReadyStore();
+  return store.getTrips(veiculoId, limit);
 }
 
 export async function loadSampleData(): Promise<Vehicle> {
@@ -304,12 +400,21 @@ export async function restoreSqliteBinary(bytes: Uint8Array): Promise<boolean> {
 export async function getAutoBackupStatus(): Promise<{
   lastBackup: AutoBackupEntry | null;
   backups: AutoBackupEntry[];
+  preMigrationBackups: AutoBackupEntry[];
 }> {
-  const backups = await listAutoBackups();
+  const [backups, preMigrationBackups] = await Promise.all([
+    listAutoBackups(),
+    listPreMigrationBackups(),
+  ]);
   return {
     lastBackup: backups[0] || getCachedLastBackupInfo(),
     backups,
+    preMigrationBackups,
   };
+}
+
+export async function deletePreMigrationBackupEntry(backupId: string): Promise<boolean> {
+  return deletePreMigrationBackup(backupId);
 }
 
 export async function triggerManualAutoBackupSnapshot(): Promise<AutoBackupEntry | null> {

@@ -14,7 +14,7 @@ bun run check:compat
 O comando `bun run check:compat` verifica:
 - Chunks **legacy** (`dist/assets/*-legacy-*.js` e polyfills) contra o alvo configurado em `build-target.json` (`chrome >= 50, android >= 5`).
 - Fallback `dist/sql-asm.js` contra `chrome >= 50, android >= 5`.
-- Chunks modernos ESM contra o alvo moderno (`chrome >= 87`).
+- Chunks modernos ESM contra o alvo moderno (`chrome >= 64`), falhando em `?.`, `??`, `??=`, top-level `await`, `import.meta` fora do suportado ou APIs sem polyfill.
 - CSS compilado (`dist/assets/*.css`) sem `oklch()`, `color-mix()`, `@property`, `@layer`, `inset`, `backdrop-filter` indesejado ou recursos modernos (`dvh`, `aspect-ratio`, `clamp()`/`min()`/`max()`) sem fallback anterior.
 
 ---
@@ -76,3 +76,8 @@ O comando `bun run check:compat` verifica:
    - Na aba **Performance / Memory** do `chrome://inspect`, observe se o modo leve foi ativado automaticamente (ou teste em **Ajustes > Modo leve: Ligado / Automático / Desligado**) e se a troca de abas e modais abre sem travamentos.
 5. **Relatório de diagnóstico**:
    - Em caso de falha na abertura, reabra o app para conferir o aviso **"O app não abriu corretamente da última vez"** e use **"Copiar relatório"** para enviar o log completo das etapas.
+6. **Odômetro automático via GPS (Fase 1)**:
+   - Em **Ajustes > Odômetro Automático via GPS**, toque em **Testar GPS** com o carro em área aberta e confira coordenadas, precisão `<= 30 m` e status **"GPS ativo"**.
+   - Ative **"Contar km por GPS"**, dirija um trecho e confira o incremento do odômetro e a viagem gravada sem pontos de rota.
+   - Desligue a chave (**ACC OFF**) no meio de uma viagem, aguarde alguns minutos, religue e confirme que o trecho acumulado foi retomado/salvo.
+   - Abra o **Waze** em primeiro plano ou tela dividida para validar se a central mantém o sinal GPS ativo para ambos os apps.

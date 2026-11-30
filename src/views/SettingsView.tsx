@@ -15,9 +15,17 @@ import {
   Gauge,
   Copy,
   FileText,
+  MapPin,
+  Play,
+  Square,
+  Sliders,
+  Activity,
 } from 'lucide-react';
-import { BgStyleType, ThemeType, Vehicle } from '../types';
+import type { GpsTestResult } from '../gps/gpsTracker';
+import type { GpsUiSnapshot } from '../gps/types';
+import { BgStyleType, ThemeType, TripRecord, Vehicle } from '../types';
 import {
+  deletePreMigrationBackupEntry,
   exportCsvReport,
   exportSqliteBinary,
   getAutoBackupStatus,
@@ -25,6 +33,7 @@ import {
   getParts,
   getPersistenceStatus,
   getSettings,
+  getTrips,
   isNativeCapacitorPlatform,
   requestStoragePersistence,
   restoreLatestAutoBackup,
@@ -36,8 +45,12 @@ import {
   updateSetting,
 } from '../db/sqlite';
 import { base64ToUint8, uint8ToBase64 } from '../db/schema';
-import type { AutoBackupEntry } from '../db/backupManager';
+import {
+  getAutoBackupLocationLabel,
+  type AutoBackupEntry,
+} from '../db/backupManager';
 import type { PersistenceStatus } from '../db/types';
+import { formatDecimal } from '../utils/calculations';
 import { copyTextWithFallback } from '../utils/diagnostics';
 import {
   getLowPerfAutoCache,
@@ -101,6 +114,8 @@ interface SettingsViewProps {
   currentTheme: ThemeType;
   currentBgStyle: BgStyleType;
   activeVehicle: Vehicle;
+  gpsSnapshot?: GpsUiSnapshot | null;
+  onEnsureGpsTracker?: () => Promise<typeof import('../gps/gpsTracker').gpsTracker | null>;
   onThemeChange: (theme: ThemeType) => void;
   onBgStyleChange: (bg: BgStyleType) => void;
   onReloadData: () => void;
@@ -110,6 +125,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   currentTheme,
   currentBgStyle,
   activeVehicle,
+  gpsSnapshot,
+  onEnsureGpsTracker,
   onThemeChange,
   onBgStyleChange,
   onReloadData,
@@ -134,7 +151,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const [lastAutoBackup, setLastAutoBackup] = useState<AutoBackupEntry | null>(null);
   const [autoBackups, setAutoBackups] = useState<AutoBackupEntry[]>([]);
+  const [preMigrationBackups, setPreMigrationBackups] = useState<AutoBackupEntry[]>([]);
   const [restoringAutoBackup, setRestoringAutoBackup] = useState(false);
+  const [deletingPreMigId, setDeletingPreMigId] = useState<string | null>(null);
   const [dbStatus, setDbStatus] = useState<PersistenceStatus>(() => getPersistenceStatus());
   const [retryingSave, setRetryingSave] = useState(false);
   const [textBackupMode, setTextBackupMode] = useState<'none' | 'export' | 'import'>('none');
@@ -146,12 +165,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     () => getLowPerfAutoCache()?.reason || 'Avaliado automaticamente no boot'
   );
 
+  // GPS state & controls (loaded lazily on demand)
+  const [gpsBusy, setGpsBusy] = useState(false);
+  const [testingGps, setTestingGps] = useState(false);
+  const [gpsTestResult, setGpsTestResult] = useState<GpsTestResult | null>(null);
+  const [recentTrips, setRecentTrips] = useState<TripRecord[]>([]);
+  const [odoStartInput, setOdoStartInput] = useState<string>('');
+  const [odoEndInput, setOdoEndInput] = useState<string>('');
+  const [gpsKmInput, setGpsKmInput] = useState<string>('');
+  const [stretchAnchorM, setStretchAnchorM] = useState<number | null>(null);
+
   const refreshAutoBackups = () => {
     getAutoBackupStatus()
       .then((res) => {
         setLastAutoBackup(res.lastBackup);
         setAutoBackups(res.backups);
+        setPreMigrationBackups(res.preMigrationBackups);
       })
+      .catch(() => {});
+  };
+
+  const refreshTrips = (vehicleId: number) => {
+    getTrips(vehicleId, 5)
+      .then((list) => setRecentTrips(list))
       .catch(() => {});
   };
 
@@ -161,13 +197,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     });
     checkStorage();
     refreshAutoBackups();
+    refreshTrips(activeVehicle.id);
     getSettings()
       .then((st) => {
         if (st.githubRepo) setGithubRepo(st.githubRepo);
       })
       .catch(() => {});
     return unsubPersist;
-  }, []);
+  }, [activeVehicle.id]);
 
   const checkStorage = async () => {
     if (typeof navigator !== 'undefined' && navigator.storage && navigator.storage.persisted) {
@@ -411,6 +448,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
+  const handleDeletePreMigrationBackup = async (backupId: string) => {
+    setDeletingPreMigId(backupId);
+    try {
+      const removed = await deletePreMigrationBackupEntry(backupId);
+      refreshAutoBackups();
+      if (removed) {
+        setStatusMsg({ text: `Backup pré-migração "${backupId}" apagado.` });
+      } else {
+        setStatusMsg({ text: 'Backup pré-migração não encontrado.', isError: true });
+      }
+    } catch (err) {
+      setStatusMsg({
+        text: 'Erro ao apagar backup pré-migração: ' + (err as Error).message,
+        isError: true,
+      });
+    } finally {
+      setDeletingPreMigId(null);
+    }
+  };
+
   const handleChangeLowPerf = (next: LowPerfPreference) => {
     const active = setLowPerfPreference(next);
     setLowPerfPref(next);
@@ -425,6 +482,155 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setStatusMsg({
       text: `Modo leve alterado para "${labels[next]}" (${active ? 'efeitos reduzidos ativos' : 'efeitos visuais completos'}).`,
     });
+  };
+
+  const getTrackerLazy = async () => {
+    if (onEnsureGpsTracker) {
+      const t = await onEnsureGpsTracker();
+      if (t) return t;
+    }
+    const mod = await import('../gps/gpsTracker');
+    await mod.gpsTracker.init(activeVehicle.id);
+    return mod.gpsTracker;
+  };
+
+  const handleToggleGpsEnabled = async () => {
+    setGpsBusy(true);
+    try {
+      const tracker = await getTrackerLazy();
+      const next = !(gpsSnapshot?.enabled ?? false);
+      await tracker.setGpsEnabled(next);
+      await onReloadData();
+      refreshTrips(activeVehicle.id);
+      setStatusMsg({
+        text: next
+          ? 'Contagem automática de km por GPS ativada.'
+          : 'Contagem automática de km por GPS desligada.',
+      });
+    } catch (err) {
+      setStatusMsg({
+        text: 'Erro ao alterar GPS: ' + ((err as Error)?.message || String(err)),
+        isError: true,
+      });
+    } finally {
+      setGpsBusy(false);
+    }
+  };
+
+  const handleToggleManualTrip = async () => {
+    setGpsBusy(true);
+    try {
+      const tracker = await getTrackerLazy();
+      if (gpsSnapshot?.tripActive) {
+        await tracker.stopManualTrip();
+        await onReloadData();
+        refreshTrips(activeVehicle.id);
+        setStatusMsg({ text: 'Viagem encerrada e quilometragem salva.' });
+      } else {
+        await tracker.startManualTrip();
+        await onReloadData();
+        refreshTrips(activeVehicle.id);
+        setStatusMsg({ text: 'Viagem manual iniciada via GPS.' });
+      }
+    } catch (err) {
+      setStatusMsg({
+        text: 'Erro ao controlar viagem GPS: ' + ((err as Error)?.message || String(err)),
+        isError: true,
+      });
+    } finally {
+      setGpsBusy(false);
+    }
+  };
+
+  const handleTestGps = async () => {
+    setTestingGps(true);
+    try {
+      const tracker = await getTrackerLazy();
+      const res = await tracker.testGpsSignal();
+      setGpsTestResult(res);
+    } catch (err) {
+      setGpsTestResult({
+        ok: false,
+        hasSignal: false,
+        message: 'Falha ao testar GPS: ' + ((err as Error)?.message || String(err)),
+      });
+    } finally {
+      setTestingGps(false);
+    }
+  };
+
+  const handleMarkStretch = () => {
+    const currentM = gpsSnapshot?.tripDistanceM || 0;
+    if (stretchAnchorM === null) {
+      setStretchAnchorM(currentM);
+      setOdoStartInput(String(activeVehicle.current_km));
+      setStatusMsg({
+        text: 'Início do trecho marcado. Dirija normalmente e depois toque em "Capturar distância GPS".',
+      });
+    } else {
+      const deltaKm = Math.max(0, (currentM - stretchAnchorM) / 1000);
+      setGpsKmInput(deltaKm.toFixed(2));
+      setStretchAnchorM(null);
+      setStatusMsg({
+        text: `Trecho GPS capturado: ${formatDecimal(deltaKm, 2)} km. Informe o odômetro final do painel para calcular.`,
+      });
+    }
+  };
+
+  const handleApplyCalibration = async () => {
+    const startKm = Number(odoStartInput.replace(',', '.'));
+    const endKm = Number(odoEndInput.replace(',', '.'));
+    const gpsKm = Number(gpsKmInput.replace(',', '.'));
+    if (!Number.isFinite(startKm) || !Number.isFinite(endKm) || !Number.isFinite(gpsKm)) {
+      setStatusMsg({
+        text: 'Preencha odômetro inicial, odômetro final e distância medida pelo GPS.',
+        isError: true,
+      });
+      return;
+    }
+    setGpsBusy(true);
+    try {
+      const tracker = await getTrackerLazy();
+      const res = await tracker.applyCalibrationFromStretch(startKm, endKm, gpsKm);
+      if (!res.valid) {
+        setStatusMsg({ text: res.reason || 'Valores inválidos para calibração.', isError: true });
+        return;
+      }
+      await onReloadData();
+      setStatusMsg({
+        text: `Fator de calibração atualizado para ${formatDecimal(res.factor, 3)}${
+          res.clamped ? ' (limitado ao intervalo seguro 0,95 a 1,10)' : ''
+        }.`,
+      });
+    } catch (err) {
+      setStatusMsg({
+        text: 'Falha ao aplicar calibração: ' + ((err as Error)?.message || String(err)),
+        isError: true,
+      });
+    } finally {
+      setGpsBusy(false);
+    }
+  };
+
+  const handleResetCalibration = async () => {
+    setGpsBusy(true);
+    try {
+      const tracker = await getTrackerLazy();
+      await tracker.setCalibrationFactor(1.0);
+      await onReloadData();
+      setOdoStartInput('');
+      setOdoEndInput('');
+      setGpsKmInput('');
+      setStretchAnchorM(null);
+      setStatusMsg({ text: 'Fator de calibração restaurado para o padrão (1,00).' });
+    } catch (err) {
+      setStatusMsg({
+        text: 'Falha ao restaurar calibração: ' + ((err as Error)?.message || String(err)),
+        isError: true,
+      });
+    } finally {
+      setGpsBusy(false);
+    }
   };
 
   const handleSaveGithubRepo = (value: string) => {
@@ -675,6 +881,286 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       </div>
 
+      {/* SEÇÃO 2.8: Odômetro Automático via GPS */}
+      <div className="cockpit-card rounded-3xl p-6 sm:p-8 flex flex-col space-y-5">
+        <div className="flex flex-wrap items-center justify-between cockpit-wrap-3">
+          <div className="flex items-center space-x-3">
+            <div className="cockpit-subcard w-12 h-12 rounded-2xl flex items-center justify-center text-[var(--accent-text)]">
+              <MapPin size={26} />
+            </div>
+            <div>
+              <h3 className="text-2xl font-black cockpit-text-primary tracking-tight uppercase">
+                Odômetro Automático via GPS
+              </h3>
+              <p className="text-sm sm:text-base cockpit-text-secondary font-bold mt-0.5">
+                Desligado por padrão. Soma km automaticamente em segundo plano leve enquanto o app está aberto.
+              </p>
+            </div>
+          </div>
+
+          {(() => {
+            const isOff = !gpsSnapshot || !gpsSnapshot.enabled || gpsSnapshot.signalStatus === 'off';
+            const isActive = !isOff && gpsSnapshot.signalStatus === 'active';
+            const statusText = isOff ? 'GPS desligado' : isActive ? 'GPS ativo' : 'Sem sinal';
+            const statusCls = isOff
+              ? 'cockpit-subcard cockpit-text-secondary'
+              : isActive
+              ? 'cockpit-alert-ok'
+              : 'cockpit-alert-warn';
+            return (
+              <span className={`px-4 py-2 rounded-2xl text-sm font-black ${statusCls}`}>
+                {statusText}
+              </span>
+            );
+          })()}
+        </div>
+
+        {/* Toggle + Iniciar/Parar viagem */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <button
+            type="button"
+            disabled={gpsBusy}
+            onClick={handleToggleGpsEnabled}
+            className={`min-h-[72px] p-4 rounded-2xl border-2 text-left flex items-center justify-between space-x-3 transition-all disabled:opacity-60 ${
+              gpsSnapshot?.enabled
+                ? 'bg-accent/15 border-[var(--accent)]'
+                : 'cockpit-subcard hover:opacity-95'
+            }`}
+          >
+            <div>
+              <div className="text-lg font-black cockpit-text-primary">Contar km por GPS</div>
+              <div className="text-xs sm:text-sm cockpit-text-secondary font-semibold mt-0.5">
+                {gpsSnapshot?.enabled
+                  ? 'Ativo: inicia viagem acima de 10 km/h e encerra após 5 min parado'
+                  : 'Desligado: contagem manual pelo botão Atualizar km'}
+              </div>
+            </div>
+            <span
+              className={`px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-black shrink-0 ${
+                gpsSnapshot?.enabled
+                  ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                  : 'bg-black/25 cockpit-text-secondary'
+              }`}
+            >
+              {gpsSnapshot?.enabled ? 'LIGADO' : 'DESLIGADO'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            disabled={gpsBusy}
+            onClick={handleToggleManualTrip}
+            className="cockpit-btn-secondary min-h-[72px] p-4 rounded-2xl active:scale-98 font-black text-base sm:text-lg flex items-center justify-between space-x-3 transition-all disabled:opacity-60"
+          >
+            <div className="flex items-center space-x-3 text-left">
+              {gpsSnapshot?.tripActive ? (
+                <Square size={22} className="text-red-500 shrink-0" />
+              ) : (
+                <Play size={22} className="text-emerald-400 shrink-0" />
+              )}
+              <div>
+                <div>{gpsSnapshot?.tripActive ? 'Parar viagem' : 'Iniciar viagem'}</div>
+                <div className="text-xs sm:text-sm cockpit-text-secondary font-semibold">
+                  {gpsSnapshot?.tripActive
+                    ? `Viagem em andamento: ${formatDecimal((gpsSnapshot.tripDistanceM || 0) / 1000, 2)} km`
+                    : 'Controle manual imediato da viagem atual'}
+                </div>
+              </div>
+            </div>
+            {gpsSnapshot?.tripActive && (
+              <span className="font-mono-numbers text-sm font-black text-[var(--accent-text)] shrink-0">
+                {formatDecimal((gpsSnapshot.tripDistanceM || 0) / 1000, 2)} km
+              </span>
+            )}
+          </button>
+        </div>
+
+        {/* Instruções amigáveis se permissão negada */}
+        {(gpsSnapshot?.permissionState === 'denied' || gpsSnapshot?.permissionState === 'unavailable') && (
+          <div className="cockpit-alert-warn p-4 rounded-2xl flex flex-col space-y-1.5 text-sm sm:text-base">
+            <div className="font-black uppercase">
+              {gpsSnapshot.permissionState === 'denied'
+                ? 'Permissão de localização negada'
+                : 'GPS indisponível no momento'}
+            </div>
+            <p className="font-bold">
+              {gpsSnapshot.errorMessage ||
+                'Para contar km por GPS, abra Configurações > Apps > Car Control > Permissões > Localização na central Android e libere o acesso.'}
+            </p>
+          </div>
+        )}
+
+        {/* Calibração do GPS */}
+        <div className="cockpit-subcard p-5 rounded-2xl flex flex-col space-y-4">
+          <div className="flex flex-wrap items-center justify-between cockpit-wrap-2">
+            <div className="flex items-center space-x-2.5">
+              <Sliders size={20} className="text-[var(--accent-text)] shrink-0" />
+              <div>
+                <h4 className="text-lg font-black cockpit-text-primary">
+                  Calibração do Odômetro (Fator atual:{' '}
+                  <span className="font-mono-numbers text-[var(--accent-text)]">
+                    {formatDecimal(gpsSnapshot?.calibrationFactor ?? 1, 3)}
+                  </span>
+                  )
+                </h4>
+                <p className="text-xs sm:text-sm cockpit-text-secondary font-semibold">
+                  Compare um trecho no painel do carro com a distância medida pelo GPS (faixa segura: 0,95 a 1,10).
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={gpsBusy}
+              onClick={handleMarkStretch}
+              className="cockpit-btn-secondary min-h-[44px] px-4 rounded-xl font-black text-xs sm:text-sm shrink-0"
+            >
+              {stretchAnchorM === null ? 'Marcar início de trecho' : 'Capturar distância GPS'}
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="flex flex-col space-y-1">
+              <label htmlFor="gps-odo-start" className="text-xs font-black uppercase cockpit-text-secondary">
+                Odômetro início (km)
+              </label>
+              <input
+                id="gps-odo-start"
+                type="number"
+                inputMode="decimal"
+                placeholder="Ex: 78400"
+                value={odoStartInput}
+                onChange={(e) => setOdoStartInput(e.target.value)}
+                className="cockpit-input h-12 px-3 rounded-xl font-mono-numbers font-bold text-base focus:border-[var(--accent)] focus:outline-none"
+              />
+            </div>
+
+            <div className="flex flex-col space-y-1">
+              <label htmlFor="gps-odo-end" className="text-xs font-black uppercase cockpit-text-secondary">
+                Odômetro fim (km)
+              </label>
+              <input
+                id="gps-odo-end"
+                type="number"
+                inputMode="decimal"
+                placeholder="Ex: 78450"
+                value={odoEndInput}
+                onChange={(e) => setOdoEndInput(e.target.value)}
+                className="cockpit-input h-12 px-3 rounded-xl font-mono-numbers font-bold text-base focus:border-[var(--accent)] focus:outline-none"
+              />
+            </div>
+
+            <div className="flex flex-col space-y-1">
+              <label htmlFor="gps-dist-km" className="text-xs font-black uppercase cockpit-text-secondary">
+                Distância GPS (km)
+              </label>
+              <input
+                id="gps-dist-km"
+                type="number"
+                inputMode="decimal"
+                step="0.01"
+                placeholder="Ex: 49.2"
+                value={gpsKmInput}
+                onChange={(e) => setGpsKmInput(e.target.value)}
+                className="cockpit-input h-12 px-3 rounded-xl font-mono-numbers font-bold text-base focus:border-[var(--accent)] focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center cockpit-wrap-2">
+            <button
+              type="button"
+              disabled={gpsBusy}
+              onClick={handleApplyCalibration}
+              className="min-h-[48px] px-5 rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] font-black text-sm disabled:opacity-60"
+            >
+              Calcular e aplicar fator
+            </button>
+            <button
+              type="button"
+              disabled={gpsBusy}
+              onClick={handleResetCalibration}
+              className="cockpit-btn-secondary min-h-[48px] px-5 rounded-xl font-black text-sm disabled:opacity-60"
+            >
+              Restaurar padrão (1,00)
+            </button>
+          </div>
+        </div>
+
+        {/* Diagnóstico: Testar GPS */}
+        <div className="cockpit-subcard p-5 rounded-2xl flex flex-col space-y-3">
+          <div className="flex flex-wrap items-center justify-between cockpit-wrap-2">
+            <div className="flex items-center space-x-2.5">
+              <Activity size={20} className="text-[var(--accent-text)] shrink-0" />
+              <div>
+                <h4 className="text-lg font-black cockpit-text-primary">Diagnóstico do GPS</h4>
+                <p className="text-xs sm:text-sm cockpit-text-secondary font-semibold">
+                  Verifica coordenadas, precisão atual (máx. 30 m), velocidade e sinal na central.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={testingGps}
+              onClick={handleTestGps}
+              className="cockpit-btn-secondary min-h-[48px] px-5 rounded-xl font-black text-sm shrink-0 disabled:opacity-60"
+            >
+              {testingGps ? 'Testando GPS…' : 'Testar GPS'}
+            </button>
+          </div>
+
+          {gpsTestResult && (
+            <div
+              className={`p-4 rounded-xl text-sm font-bold flex flex-col space-y-1 ${
+                gpsTestResult.ok && gpsTestResult.hasSignal
+                  ? 'cockpit-alert-ok'
+                  : gpsTestResult.ok
+                  ? 'cockpit-alert-warn'
+                  : 'cockpit-alert-exp'
+              }`}
+            >
+              <div className="font-black">
+                {gpsTestResult.hasSignal ? 'Sinal disponível' : 'Sem sinal adequado'} — {gpsTestResult.message}
+              </div>
+              {gpsTestResult.ok && gpsTestResult.lat !== undefined && gpsTestResult.lon !== undefined && (
+                <div className="font-mono-numbers text-xs sm:text-sm opacity-95">
+                  Lat/Lon: {gpsTestResult.lat.toFixed(5)}, {gpsTestResult.lon.toFixed(5)} • Precisão:{' '}
+                  {gpsTestResult.accuracyM ?? '--'} m • Vel.: {gpsTestResult.speedKmh ?? 0} km/h • Leitura há{' '}
+                  {gpsTestResult.ageSeconds ?? 0}s
+                </div>
+              )}
+            </div>
+          )}
+
+          {recentTrips.length > 0 && (
+            <div className="pt-2 border-t cockpit-divider flex flex-col space-y-1.5">
+              <div className="text-xs font-black uppercase cockpit-text-secondary">
+                Últimas viagens registradas (somente distância e resumo)
+              </div>
+              {recentTrips.map((trip) => (
+                <div
+                  key={trip.id}
+                  className="flex flex-wrap items-center justify-between cockpit-wrap-2 text-xs sm:text-sm cockpit-text-secondary font-bold"
+                >
+                  <span className="font-mono-numbers cockpit-text-primary">
+                    {new Date(trip.inicio).toLocaleString('pt-BR', {
+                      day: '2-digit',
+                      month: '2-digit',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}{' '}
+                    ({trip.origem === 'manual' ? 'Manual' : 'Auto'})
+                  </span>
+                  <span className="font-mono-numbers">
+                    {formatDecimal(trip.distancia_m / 1000, 2)} km • Méd. {formatDecimal(trip.vel_media, 1)} km/h • Máx.{' '}
+                    {formatDecimal(trip.vel_max, 1)} km/h
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
       {/* SEÇÃO 3: Backup SQLite & Exportação CSV */}
       <div className="cockpit-card rounded-3xl p-6 sm:p-8 flex flex-col space-y-6">
         <div className="flex items-center space-x-3">
@@ -854,6 +1340,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   {lastAutoBackup ? lastAutoBackup.dateTimeText : 'Nenhum gravado ainda'}
                 </span>
               </p>
+              <p className="text-xs sm:text-sm cockpit-text-muted font-semibold mt-1">
+                Local das cópias: {getAutoBackupLocationLabel()}
+              </p>
               {autoBackups.length > 1 && (
                 <p className="text-xs sm:text-sm cockpit-text-muted font-semibold mt-1">
                   Cópias disponíveis: {autoBackups.map((b) => b.dateTimeText).join(' • ')}
@@ -879,6 +1368,55 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </button>
             </div>
           </div>
+
+          {preMigrationBackups.length > 0 && (
+            <div className="pt-4 border-t cockpit-divider flex flex-col space-y-3">
+              <div>
+                <h4 className="text-base sm:text-lg font-black cockpit-text-primary">
+                  Backups Pré-Migração (mantidos fora das 3 cópias por 30 dias)
+                </h4>
+                <p className="text-xs sm:text-sm cockpit-text-muted font-semibold mt-0.5">
+                  Gravados automaticamente antes de atualizar a estrutura do banco. Só são apagados após 30 dias ou se você remover manualmente.
+                </p>
+              </div>
+              <div className="flex flex-col space-y-2.5">
+                {preMigrationBackups.map((entry) => (
+                  <div
+                    key={entry.id}
+                    className="cockpit-display p-3.5 sm:p-4 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between space-y-3 sm:space-y-0 sm:space-x-3"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-sm sm:text-base font-black cockpit-text-primary font-mono break-all">
+                        {entry.fileName}
+                      </div>
+                      <div className="text-xs sm:text-sm cockpit-text-secondary font-bold mt-0.5">
+                        {entry.migrationVersion ? `Antes da migração v${entry.migrationVersion} • ` : ''}
+                        {entry.dateTimeText}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center cockpit-wrap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={restoringAutoBackup || deletingPreMigId === entry.id}
+                        onClick={() => handleRestoreAutoBackup(entry.id)}
+                        className="min-h-[44px] px-4 rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] font-black text-xs sm:text-sm transition-all active:scale-95 disabled:opacity-50"
+                      >
+                        {restoringAutoBackup ? 'Restaurando…' : 'Restaurar'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={restoringAutoBackup || deletingPreMigId === entry.id}
+                        onClick={() => handleDeletePreMigrationBackup(entry.id)}
+                        className="cockpit-btn-secondary min-h-[44px] px-4 rounded-xl font-black text-xs sm:text-sm transition-all active:scale-95 disabled:opacity-50"
+                      >
+                        {deletingPreMigId === entry.id ? 'Apagando…' : 'Apagar'}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           <div className="pt-4 border-t cockpit-divider flex flex-col md:flex-row md:items-center justify-between space-y-5 md:space-y-0 md:space-x-5">
             <div className="flex items-start space-x-4">

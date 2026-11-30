@@ -1,11 +1,23 @@
 import React from 'react';
 import { Check, Fuel, Gauge, ArrowRight, Droplet } from 'lucide-react';
+import type { GpsUiSnapshot } from '../gps/types';
 import { PartWithStats, Vehicle } from '../types';
 import { formatDecimal, formatNumber } from '../utils/calculations';
+
+function formatGpsTimestamp(iso: string): string {
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return '';
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const hh = String(d.getHours()).padStart(2, '0');
+  const min = String(d.getMinutes()).padStart(2, '0');
+  return `${dd}/${mm} ${hh}:${min}`;
+}
 
 interface HomeViewProps {
   vehicle: Vehicle;
   parts: PartWithStats[];
+  gpsSnapshot?: GpsUiSnapshot | null;
   onOpenFuelModal: () => void;
   onOpenFuelLevelModal?: () => void;
   onOpenKmModal: () => void;
@@ -16,6 +28,7 @@ interface HomeViewProps {
 export const HomeView: React.FC<HomeViewProps> = ({
   vehicle,
   parts,
+  gpsSnapshot,
   onOpenFuelModal,
   onOpenFuelLevelModal,
   onOpenKmModal,
@@ -369,14 +382,39 @@ export const HomeView: React.FC<HomeViewProps> = ({
           {/* Card Odômetro Digital */}
           <div className="cockpit-card cockpit-right-top cockpit-home-card-sm-pad rounded-3xl flex flex-col justify-between space-y-2 relative overflow-hidden">
             <div className="flex items-center justify-between space-x-2 shrink-0">
-              <span className="text-[14px] uppercase tracking-widest cockpit-text-secondary font-black">
+              <span className="text-[14px] uppercase tracking-widest cockpit-text-secondary font-black truncate">
                 Veículo Ativo
               </span>
-              {vehicle.plate && (
-                <div className="cockpit-display px-3 py-0.5 rounded-xl flex items-center justify-center font-mono-numbers text-[14px] sm:text-[16px] font-black tracking-widest uppercase">
-                  {vehicle.plate}
-                </div>
-              )}
+              <div className="flex items-center space-x-2 shrink-0">
+                {(() => {
+                  const isOff = !gpsSnapshot || !gpsSnapshot.enabled || gpsSnapshot.signalStatus === 'off';
+                  const isActive = !isOff && gpsSnapshot.signalStatus === 'active';
+                  const label = isOff ? 'GPS desligado' : isActive ? 'GPS ativo' : 'Sem sinal';
+                  const badgeStyle = isOff
+                    ? 'cockpit-subcard cockpit-text-muted'
+                    : isActive
+                    ? 'bg-emerald-500/20 border border-emerald-500/50 text-emerald-400'
+                    : 'bg-amber-500/20 border border-amber-500/50 text-amber-300';
+                  const dotColor = isOff
+                    ? 'bg-slate-500'
+                    : isActive
+                    ? 'bg-emerald-400'
+                    : 'bg-amber-400';
+                  return (
+                    <span
+                      className={`px-2.5 py-0.5 rounded-xl text-[11px] sm:text-[12px] font-black flex items-center space-x-1.5 whitespace-nowrap ${badgeStyle}`}
+                    >
+                      <span className={`w-2 h-2 rounded-full shrink-0 ${dotColor}`} />
+                      <span>{label}</span>
+                    </span>
+                  );
+                })()}
+                {vehicle.plate && (
+                  <div className="cockpit-display px-3 py-0.5 rounded-xl flex items-center justify-center font-mono-numbers text-[14px] sm:text-[16px] font-black tracking-widest uppercase">
+                    {vehicle.plate}
+                  </div>
+                )}
+              </div>
             </div>
 
             {/* ODÔMETRO digital */}
@@ -385,6 +423,31 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 {formatNumber(vehicle.current_km)}
                 <span className="text-[0.42em] cockpit-text-muted font-bold ml-1.5">km</span>
               </div>
+              {(() => {
+                const showGpsBadge =
+                  Boolean(gpsSnapshot?.lastKmUpdateAt) && gpsSnapshot?.lastKmVehicleId === vehicle.id;
+                const showTripDist = Boolean(gpsSnapshot?.enabled || gpsSnapshot?.tripActive);
+                if (!showGpsBadge && !showTripDist) return null;
+                const tripKm = (gpsSnapshot?.tripDistanceM || 0) / 1000;
+                const formattedTime =
+                  showGpsBadge && gpsSnapshot?.lastKmUpdateAt
+                    ? formatGpsTimestamp(gpsSnapshot.lastKmUpdateAt)
+                    : '';
+                return (
+                  <div className="flex flex-wrap items-center justify-center cockpit-wrap-2 mt-1 text-[11px] sm:text-[12px] font-bold leading-tight">
+                    {showGpsBadge && (
+                      <span className="px-2 py-0.5 rounded-lg bg-[var(--accent)]/15 border border-[var(--accent-border)] text-[var(--accent-text)] font-black whitespace-nowrap">
+                        km via GPS{formattedTime ? ` · ${formattedTime}` : ''}
+                      </span>
+                    )}
+                    {showTripDist && (
+                      <span className="cockpit-text-secondary font-mono-numbers whitespace-nowrap">
+                        Viagem atual: <strong className="cockpit-text-primary">{formatDecimal(tripKm, 2)} km</strong>
+                      </span>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Botão "Atualizar km" */}

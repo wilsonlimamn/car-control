@@ -3,8 +3,19 @@ import {
   CategoryType,
   MaintenanceRecord,
   Part,
+  TripOrigin,
+  TripRecord,
   Vehicle,
 } from '../types';
+
+export type AppSettingKey =
+  | 'theme'
+  | 'bgStyle'
+  | 'githubRepo'
+  | 'gpsEnabled'
+  | 'gpsCalibrationFactor'
+  | 'gpsLastKmAt'
+  | 'gpsLastKmVehicleId';
 
 export type StoreEngineName = 'sql.js';
 export type StorageBackendType = 'indexeddb' | 'localstorage' | 'none';
@@ -70,7 +81,24 @@ export interface DataStore {
   deletePart(partId: number): Promise<void>;
   getHistory(vehicleId: number): Promise<MaintenanceRecord[]>;
   getSettings(): Promise<AppSettings>;
-  updateSetting(key: 'theme' | 'bgStyle' | 'githubRepo', val: string): Promise<void>;
+  updateSetting(key: AppSettingKey, val: string): Promise<void>;
+  createTrip(veiculoId: number, inicio: string, origem: TripOrigin): Promise<number>;
+  updateTripProgress(
+    tripId: number,
+    distanciaM: number,
+    velMaxKmh: number,
+    velMediaKmh: number,
+    fim?: string | null
+  ): Promise<void>;
+  finishTrip(
+    tripId: number,
+    fim: string,
+    distanciaM: number,
+    velMaxKmh: number,
+    velMediaKmh: number
+  ): Promise<void>;
+  getTrips(veiculoId: number, limit?: number): Promise<TripRecord[]>;
+  applyGpsKmIncrement(vehicleId: number, kmToAdd: number, updatedAtIso: string): Promise<number>;
   loadSampleData(): Promise<Vehicle>;
   resetToDefaults(): Promise<void>;
   exportSqliteBinary(): Promise<Uint8Array>;

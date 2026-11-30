@@ -1,5 +1,5 @@
 import type { Database, SqlJsStatic } from 'sql.js';
-import { AppSettings, CategoryType, MaintenanceRecord, Part, Vehicle } from '../types';
+import { AppSettings, CategoryType, MaintenanceRecord, Part, TripOrigin, TripRecord, Vehicle } from '../types';
 import {
   getCachedSqlEngine,
   hasWebAssemblySupport,
@@ -11,6 +11,7 @@ import {
   setBootAsmMode,
   setCachedSqlEngine,
 } from '../utils/diagnostics';
+import { readAutoBackupBytes, savePreMigrationBackup } from './backupManager';
 import {
   idbDelete,
   idbGet,
@@ -21,14 +22,14 @@ import {
   readSavedStorageMeta,
   saveSqliteBytesWithFallback,
 } from './legacyIndexedDb';
+import { runMigrationsWithBackup } from './migrations';
 import {
   buildSampleDataset,
-  DB_SCHEMA_SQL,
   DEFAULT_PARTS_TEMPLATE,
   hasSqliteMagicHeader,
   normalizeSettingsMap,
 } from './schema';
-import { DataStore, PersistenceStatus } from './types';
+import { AppSettingKey, DataStore, PersistenceStatus } from './types';
 
 export class SqlJsStore implements DataStore {
   public readonly engineName = 'sql.js' as const;
@@ -278,8 +279,12 @@ export class SqlJsStore implements DataStore {
 
     const cachedEngine = getCachedSqlEngine();
     const wasmSupported = hasWebAssemblySupport();
+    const wasmRuntimeReady =
+      wasmSupported &&
+      typeof BigInt === 'function' &&
+      typeof BigInt64Array === 'function';
 
-    if (cachedEngine !== 'asmjs' && wasmSupported) {
+    if (cachedEngine !== 'asmjs' && wasmRuntimeReady) {
       let wasmBuffer: ArrayBuffer | null = null;
       try {
         recordBootStep('Importando sql.js (lazy)');
@@ -313,9 +318,9 @@ export class SqlJsStore implements DataStore {
       } finally {
         wasmBuffer = null;
       }
-    } else if (!wasmSupported) {
+    } else if (!wasmRuntimeReady) {
       setCachedSqlEngine('asmjs');
-      recordBootStep('WebAssembly ausente; usando modo compatível (asm.js)');
+      recordBootStep('WebAssembly/BigInt ausente; usando modo compatível (asm.js)');
     } else {
       recordBootStep('Usando motor asm.js em cache');
     }
@@ -345,8 +350,31 @@ export class SqlJsStore implements DataStore {
     return rows;
   }
 
-  private ensureTables(db: Database): void {
-    db.run(DB_SCHEMA_SQL);
+  private async ensureTablesWithBackup(
+    engine: SqlJsStatic,
+    db: Database
+  ): Promise<{ db: Database; changed: boolean; restoredFromBackup: boolean; error?: Error }> {
+    let savedPreMigId: string | undefined;
+    const res = await runMigrationsWithBackup(db, {
+      saveBackup: async (bytes, targetVersion) => {
+        const entry = await savePreMigrationBackup(bytes, targetVersion);
+        savedPreMigId = entry?.id;
+      },
+      loadSavedBackupBytes: async () => {
+        const latest = await readAutoBackupBytes(savedPreMigId);
+        return latest ? latest.bytes : null;
+      },
+      reopenDatabaseFromBytes: (bytes) => new engine.Database(bytes),
+    });
+    if (res.restoredFromBackup && res.error) {
+      recordBootWarning(`Migração falhou e banco foi restaurado do backup: ${res.error.message}`);
+    }
+    return {
+      db: res.db,
+      changed: res.changed,
+      restoredFromBackup: res.restoredFromBackup,
+      error: res.error,
+    };
   }
 
   private ensureAlinhamentoPart(db: Database): boolean {
@@ -486,7 +514,11 @@ export class SqlJsStore implements DataStore {
         db = new engine.Database();
       }
 
-      this.ensureTables(db);
+      const migRes = await this.ensureTablesWithBackup(engine, db);
+      db = migRes.db;
+      if (migRes.changed || migRes.restoredFromBackup) {
+        shouldPersistNow = true;
+      }
 
       const vehicleCountRows = this.queryRows<{ cnt: number }>(db, 'SELECT COUNT(*) AS cnt FROM vehicles');
       const vehicleCount = vehicleCountRows[0]?.cnt || 0;
@@ -631,6 +663,40 @@ export class SqlJsStore implements DataStore {
     this.schedulePersist();
   }
 
+  public async applyGpsKmIncrement(
+    vehicleId: number,
+    kmToAdd: number,
+    updatedAtIso: string
+  ): Promise<number> {
+    const db = this.getDb();
+    const rows = this.queryRows<{ current_km: number }>(
+      db,
+      'SELECT current_km FROM vehicles WHERE id = ? LIMIT 1',
+      [vehicleId]
+    );
+    const currentKm = rows[0]?.current_km ?? 0;
+    const safeAdd = Math.max(0, Math.round(kmToAdd));
+    if (safeAdd <= 0) {
+      return currentKm;
+    }
+
+    const nextKm = Math.max(currentKm, currentKm + safeAdd);
+    db.run('BEGIN TRANSACTION');
+    try {
+      db.run('UPDATE vehicles SET current_km = ? WHERE id = ?', [nextKm, vehicleId]);
+      db.run("INSERT OR REPLACE INTO settings (key, value) VALUES ('gpsLastKmAt', ?)", [updatedAtIso]);
+      db.run("INSERT OR REPLACE INTO settings (key, value) VALUES ('gpsLastKmVehicleId', ?)", [
+        String(vehicleId),
+      ]);
+      db.run('COMMIT');
+    } catch (err) {
+      db.run('ROLLBACK');
+      throw err;
+    }
+    this.schedulePersist();
+    return nextKm;
+  }
+
   public async updateFuelLevel(vehicleId: number, fuelLevel: number): Promise<void> {
     const db = this.getDb();
     db.run('UPDATE vehicles SET fuel_level = ? WHERE id = ?', [fuelLevel, vehicleId]);
@@ -753,10 +819,77 @@ export class SqlJsStore implements DataStore {
     return normalizeSettingsMap(map);
   }
 
-  public async updateSetting(key: 'theme' | 'bgStyle' | 'githubRepo', val: string): Promise<void> {
+  public async updateSetting(key: AppSettingKey, val: string): Promise<void> {
     const db = this.getDb();
     db.run('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', [key, val]);
     this.schedulePersist();
+  }
+
+  public async createTrip(veiculoId: number, inicio: string, origem: TripOrigin): Promise<number> {
+    const db = this.getDb();
+    db.run(
+      `INSERT INTO viagens (veiculo_id, inicio, fim, distancia_m, vel_max, vel_media, origem)
+       VALUES (?, ?, NULL, 0, 0, 0, ?)`,
+      [veiculoId, inicio, origem]
+    );
+    const rows = this.queryRows<{ id: number }>(db, 'SELECT last_insert_rowid() AS id');
+    this.schedulePersist();
+    return rows[0]?.id || 0;
+  }
+
+  public async updateTripProgress(
+    tripId: number,
+    distanciaM: number,
+    velMaxKmh: number,
+    velMediaKmh: number,
+    fim: string | null = null
+  ): Promise<void> {
+    if (!this.dbInstance || tripId <= 0) return;
+    this.dbInstance.run(
+      `UPDATE viagens
+       SET distancia_m = ?, vel_max = ?, vel_media = ?, fim = ?
+       WHERE id = ?`,
+      [
+        Math.max(0, Math.round(distanciaM)),
+        Math.round(velMaxKmh * 10) / 10,
+        Math.round(velMediaKmh * 10) / 10,
+        fim,
+        tripId,
+      ]
+    );
+    this.schedulePersist();
+  }
+
+  public async finishTrip(
+    tripId: number,
+    fim: string,
+    distanciaM: number,
+    velMaxKmh: number,
+    velMediaKmh: number
+  ): Promise<void> {
+    if (!this.dbInstance || tripId <= 0) return;
+    this.dbInstance.run(
+      `UPDATE viagens
+       SET fim = ?, distancia_m = ?, vel_max = ?, vel_media = ?
+       WHERE id = ?`,
+      [
+        fim,
+        Math.max(0, Math.round(distanciaM)),
+        Math.round(velMaxKmh * 10) / 10,
+        Math.round(velMediaKmh * 10) / 10,
+        tripId,
+      ]
+    );
+    this.schedulePersist();
+  }
+
+  public async getTrips(veiculoId: number, limit = 20): Promise<TripRecord[]> {
+    if (!this.dbInstance) return [];
+    return this.queryRows<TripRecord>(
+      this.dbInstance,
+      'SELECT * FROM viagens WHERE veiculo_id = ? ORDER BY id DESC LIMIT ?',
+      [veiculoId, limit]
+    );
   }
 
   public async loadSampleData(): Promise<Vehicle> {
@@ -822,12 +955,15 @@ export class SqlJsStore implements DataStore {
     const db = this.getDb();
     db.run('BEGIN TRANSACTION');
     try {
+      db.run('DELETE FROM viagens');
       db.run('DELETE FROM maintenance_history');
       db.run('DELETE FROM parts');
       db.run('DELETE FROM vehicles');
       db.run('DELETE FROM settings');
       db.run("INSERT INTO settings (key, value) VALUES ('theme', 'navy')");
       db.run("INSERT INTO settings (key, value) VALUES ('bgStyle', 'gradient')");
+      db.run("INSERT INTO settings (key, value) VALUES ('gpsEnabled', '0')");
+      db.run("INSERT INTO settings (key, value) VALUES ('gpsCalibrationFactor', '1.0')");
       db.run('COMMIT');
     } catch (err) {
       db.run('ROLLBACK');
@@ -863,7 +999,14 @@ export class SqlJsStore implements DataStore {
         throw new Error('Arquivo de backup inválido: tabela vehicles não encontrada');
       }
 
-      this.ensureTables(testDb);
+      const migRes = await this.ensureTablesWithBackup(engine, testDb);
+      testDb = migRes.db;
+      if (migRes.restoredFromBackup) {
+        throw (
+          migRes.error ||
+          new Error('Falha ao migrar o arquivo .sqlite importado; backup anterior restaurado.')
+        );
+      }
       this.ensureAlinhamentoPart(testDb);
 
       if (this.dbInstance) {

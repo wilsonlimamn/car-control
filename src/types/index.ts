@@ -47,8 +47,25 @@ export interface MaintenanceRecord {
 export type ThemeType = 'amber' | 'emerald' | 'crimson' | 'cobalt' | 'violet' | 'navy';
 export type BgStyleType = 'white' | 'gray' | 'gradient' | 'oled';
 
+export type TripOrigin = 'auto' | 'manual';
+
+export interface TripRecord {
+  id: number;
+  veiculo_id: number;
+  inicio: string;
+  fim: string | null;
+  distancia_m: number;
+  vel_max: number;
+  vel_media: number;
+  origem: TripOrigin;
+}
+
 export interface AppSettings {
   theme: ThemeType;
   bgStyle: BgStyleType;
   githubRepo?: string;
+  gpsEnabled: boolean;
+  gpsCalibrationFactor: number;
+  gpsLastKmAt?: string | null;
+  gpsLastKmVehicleId?: number | null;
 }

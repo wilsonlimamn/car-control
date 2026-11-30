@@ -1,5 +1,6 @@
-import { Suspense, useEffect, useState, useCallback } from 'react';
+import { Suspense, useEffect, useRef, useState, useCallback } from 'react';
 import { BgStyleType, CategoryType, MaintenanceRecord, PartWithStats, TabType, ThemeType, Vehicle } from './types';
+import type { GpsUiSnapshot } from './gps/types';
 import {
   initDatabase,
   getActiveVehicle,
@@ -43,6 +44,7 @@ import {
   markBootDone,
   recordBootError,
   recordBootStep,
+  recordBootWarning,
   resetBootSplash,
   setBootFatalError,
 } from './utils/diagnostics';
@@ -171,6 +173,36 @@ function App() {
   const [theme, setTheme] = useState<ThemeType>('amber');
   const [bgStyle, setBgStyle] = useState<BgStyleType>('gradient');
 
+  // Lazy GPS state (populated only after app is open when GPS is enabled, or on demand in Ajustes)
+  const [gpsSettingsEnabled, setGpsSettingsEnabled] = useState(false);
+  const [gpsSnapshot, setGpsSnapshot] = useState<GpsUiSnapshot>(() => {
+    let cachedEnabled = false;
+    try {
+      cachedEnabled = localStorage.getItem('car_control_gps_enabled_v1') === '1';
+    } catch {
+      cachedEnabled = false;
+    }
+    return {
+      enabled: cachedEnabled,
+      signalStatus: cachedEnabled ? 'searching' : 'off',
+      permissionState: 'unknown',
+      providerMode: 'web',
+      errorMessage: null,
+      tripActive: false,
+      tripOrigin: null,
+      tripDistanceM: 0,
+      tripStartedAtMs: null,
+      currentSpeedKmh: 0,
+      velMaxKmh: 0,
+      calibrationFactor: 1,
+      lastReading: null,
+      lastKmUpdateAt: null,
+      lastKmVehicleId: null,
+    };
+  });
+  const gpsTrackerRef = useRef<typeof import('./gps/gpsTracker').gpsTracker | null>(null);
+  const gpsSubscribedRef = useRef(false);
+
   // Modal states
   const [isFuelModalOpen, setIsFuelModalOpen] = useState(false);
   const [isKmModalOpen, setIsKmModalOpen] = useState(false);
@@ -237,6 +269,14 @@ function App() {
     const st = await getSettings();
     setTheme(st.theme);
     setBgStyle(st.bgStyle);
+    setGpsSettingsEnabled(Boolean(st.gpsEnabled));
+    setGpsSnapshot((prev) => ({
+      ...prev,
+      enabled: gpsTrackerRef.current ? prev.enabled : Boolean(st.gpsEnabled),
+      calibrationFactor: gpsTrackerRef.current ? prev.calibrationFactor : st.gpsCalibrationFactor,
+      lastKmUpdateAt: st.gpsLastKmAt || null,
+      lastKmVehicleId: st.gpsLastKmVehicleId || null,
+    }));
   }, []);
 
   useEffect(() => {
@@ -337,6 +377,60 @@ function App() {
     document.body.setAttribute('data-bg-style', bgStyle);
     void syncStatusBarTheme(theme, bgStyle);
   }, [theme, bgStyle]);
+
+  const ensureGpsTracker = useCallback(async (vehicleId: number | null) => {
+    try {
+      let tracker = gpsTrackerRef.current;
+      if (!tracker) {
+        const mod = await import('./gps/gpsTracker');
+        tracker = mod.gpsTracker;
+        gpsTrackerRef.current = tracker;
+      }
+      if (!gpsSubscribedRef.current) {
+        gpsSubscribedRef.current = true;
+        tracker.subscribe((snap) => {
+          setGpsSnapshot(snap);
+        });
+        tracker.onKmUpdated(() => {
+          void reloadData();
+        });
+      }
+      await tracker.init(vehicleId);
+      if (vehicleId !== null) {
+        await tracker.setActiveVehicleId(vehicleId);
+      }
+      return tracker;
+    } catch (err) {
+      recordBootWarning(`GPS indisponível no momento: ${(err as Error)?.message || err}`);
+      return null;
+    }
+  }, [reloadData]);
+
+  // Carrega o módulo GPS sob demanda APÓS o app estar aberto (nunca no boot)
+  useEffect(() => {
+    if (!isReady || isSamplePreviewMode || !activeVehicle) {
+      return;
+    }
+    let hasSavedTrip = false;
+    try {
+      hasSavedTrip = Boolean(localStorage.getItem('car_control_gps_active_trip_v1'));
+    } catch {
+      hasSavedTrip = false;
+    }
+    if (!gpsSettingsEnabled && !hasSavedTrip && !gpsTrackerRef.current) {
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      if (cancelled) return;
+      void ensureGpsTracker(activeVehicle.id);
+    }, 150);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [isReady, isSamplePreviewMode, activeVehicle, gpsSettingsEnabled, ensureGpsTracker]);
 
   const handleThemeChange = async (newTheme: ThemeType) => {
     setTheme(newTheme);
@@ -871,6 +965,7 @@ function App() {
               <HomeView
                 vehicle={activeVehicle}
                 parts={partsWithStats}
+                gpsSnapshot={isSamplePreviewMode ? null : gpsSnapshot}
                 onOpenFuelModal={() => setIsFuelModalOpen(true)}
                 onOpenFuelLevelModal={() => setIsFuelLevelModalOpen(true)}
                 onOpenKmModal={() => setIsKmModalOpen(true)}
@@ -919,6 +1014,8 @@ function App() {
                 currentTheme={theme}
                 currentBgStyle={bgStyle}
                 activeVehicle={activeVehicle}
+                gpsSnapshot={isSamplePreviewMode ? null : gpsSnapshot}
+                onEnsureGpsTracker={() => ensureGpsTracker(activeVehicle.id)}
                 onThemeChange={handleThemeChange}
                 onBgStyleChange={handleBgStyleChange}
                 onReloadData={reloadData}
