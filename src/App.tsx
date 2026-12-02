@@ -1,5 +1,5 @@
-import { Suspense, useEffect, useRef, useState, useCallback } from 'react';
-import { BgStyleType, CategoryType, MaintenanceRecord, PartWithStats, TabType, ThemeType, Vehicle } from './types';
+import { Suspense, useEffect, useMemo, useRef, useState, useCallback } from 'react';
+import { BgStyleType, CategoryType, MaintenanceRecord, Part, PartWithStats, TabType, ThemeType, Vehicle } from './types';
 import type { GpsUiSnapshot } from './gps/types';
 import {
   initDatabase,
@@ -32,6 +32,7 @@ import {
 import type { PersistenceStatus } from './db/types';
 import { buildSampleDataset } from './db/schema';
 import { calculatePartStats, getTodayIso, formatNumber } from './utils/calculations';
+import { clockSync, type ClockSnapshot } from './utils/clockSync';
 import {
   checkOutdatedWebView,
   copyTextWithFallback,
@@ -94,7 +95,7 @@ const PartConfigModal = lazyWithRetry(
 
 function buildSamplePreviewDataset(): {
   vehicle: Vehicle;
-  parts: PartWithStats[];
+  rawParts: Part[];
   history: MaintenanceRecord[];
 } {
   const sample = buildSampleDataset();
@@ -108,21 +109,18 @@ function buildSamplePreviewDataset(): {
     avg_consumption: sample.vehicle.avg_consumption,
     is_active: 1,
   };
-  const parts: PartWithStats[] = sample.parts.map((p, idx) =>
-    calculatePartStats(
-      {
-        id: idx + 1,
-        vehicle_id: 1,
-        name: p[0],
-        category: p[1],
-        interval_km: p[2],
-        interval_months: p[3],
-        last_change_km: p[4],
-        last_change_date: p[5],
-      },
-      vehicle.current_km
-    )
-  );
+  const rawParts: Part[] = sample.parts.map((p, idx) => ({
+    id: idx + 1,
+    vehicle_id: 1,
+    name: p[0],
+    category: p[1],
+    interval_km: p[2],
+    interval_months: p[3],
+    interval_days: 0,
+    last_change_km: p[4],
+    last_change_date: p[5],
+    due_date: '',
+  }));
   const history: MaintenanceRecord[] = sample.history.map((h, idx) => ({
     id: idx + 1,
     vehicle_id: 1,
@@ -130,7 +128,7 @@ function buildSamplePreviewDataset(): {
     change_km: h[1],
     change_date: h[2],
   }));
-  return { vehicle, parts, history };
+  return { vehicle, rawParts, history };
 }
 
 function ViewFallback() {
@@ -166,8 +164,17 @@ function App() {
   // State
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [activeVehicle, setActiveVehicleState] = useState<Vehicle | null>(null);
-  const [partsWithStats, setPartsWithStats] = useState<PartWithStats[]>([]);
+  const [rawParts, setRawParts] = useState<Part[]>([]);
   const [history, setHistory] = useState<MaintenanceRecord[]>([]);
+  const [clockSnapshot, setClockSnapshot] = useState<ClockSnapshot>(() => clockSync.getSnapshot());
+  const [dismissedClockBanner, setDismissedClockBanner] = useState(false);
+
+  const partsWithStats = useMemo<PartWithStats[]>(() => {
+    if (!activeVehicle) return [];
+    // clockSnapshot.todayIso força recálculo automático ao virar o dia ou quando a central sincroniza o relógio
+    void clockSnapshot.todayIso;
+    return rawParts.map((p) => calculatePartStats(p, activeVehicle.current_km));
+  }, [rawParts, activeVehicle, clockSnapshot.todayIso]);
 
   // Theme & Appearance
   const [theme, setTheme] = useState<ThemeType>('amber');
@@ -198,6 +205,7 @@ function App() {
       lastReading: null,
       lastKmUpdateAt: null,
       lastKmVehicleId: null,
+      pendingKmM: 0,
     };
   });
   const gpsTrackerRef = useRef<typeof import('./gps/gpsTracker').gpsTracker | null>(null);
@@ -231,7 +239,7 @@ function App() {
     const preview = buildSamplePreviewDataset();
     setVehicles([preview.vehicle]);
     setActiveVehicleState(preview.vehicle);
-    setPartsWithStats(preview.parts);
+    setRawParts(preview.rawParts);
     setHistory(preview.history);
     setIsSamplePreviewMode(true);
     setIsReady(true);
@@ -254,15 +262,16 @@ function App() {
     const active = await getActiveVehicle();
     setActiveVehicleState(active);
 
+    let loadedParts: Part[] = [];
+    let loadedHistory: MaintenanceRecord[] = [];
     if (active) {
-      const rawParts = await getParts(active.id);
-      const computed = rawParts.map((p) => calculatePartStats(p, active.current_km));
-      setPartsWithStats(computed);
+      loadedParts = await getParts(active.id);
+      setRawParts(loadedParts);
 
-      const hist = await getHistory(active.id);
-      setHistory(hist);
+      loadedHistory = await getHistory(active.id);
+      setHistory(loadedHistory);
     } else {
-      setPartsWithStats([]);
+      setRawParts([]);
       setHistory([]);
     }
 
@@ -277,6 +286,13 @@ function App() {
       lastKmUpdateAt: st.gpsLastKmAt || null,
       lastKmVehicleId: st.gpsLastKmVehicleId || null,
     }));
+
+    clockSync.seedAnchorDates([
+      st.gpsLastKmAt,
+      ...loadedParts.map((p) => p.last_change_date),
+      ...loadedParts.map((p) => p.due_date),
+      ...loadedHistory.map((h) => h.change_date),
+    ]);
   }, []);
 
   useEffect(() => {
@@ -284,6 +300,15 @@ function App() {
       setPersistenceStatus(st);
       if (!st.allFailed) {
         setDismissedBannerMsg(null);
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    return clockSync.subscribe((snap) => {
+      setClockSnapshot(snap);
+      if (!snap.isSystemClockReset) {
+        setDismissedClockBanner(false);
       }
     });
   }, []);
@@ -449,13 +474,10 @@ function App() {
     if (!activeVehicle) return;
     const today = getTodayIso();
     if (isSamplePreviewMode) {
-      setPartsWithStats((prev) =>
+      setRawParts((prev) =>
         prev.map((p) =>
           p.id === partId
-            ? calculatePartStats(
-                { ...p, last_change_km: activeVehicle.current_km, last_change_date: today },
-                activeVehicle.current_km
-              )
+            ? { ...p, last_change_km: activeVehicle.current_km, last_change_date: today }
             : p
         )
       );
@@ -483,7 +505,7 @@ function App() {
   };
 
   // Update odometer confirmation (with check for smaller km)
-  const handleConfirmKm = async (newKm: number) => {
+  const handleConfirmKm = async (newKm: number, deductFuel = false) => {
     if (!activeVehicle) {
       setIsKmModalOpen(false);
       return;
@@ -491,11 +513,15 @@ function App() {
 
     const applyKm = async () => {
       if (isSamplePreviewMode) {
-        setActiveVehicleState({ ...activeVehicle, current_km: newKm });
-        setPartsWithStats((prev) => prev.map((p) => calculatePartStats(p, newKm)));
+        let nextFuel = activeVehicle.fuel_level;
+        if (deductFuel && newKm > activeVehicle.current_km && activeVehicle.avg_consumption > 0) {
+          const consumedL = (newKm - activeVehicle.current_km) / activeVehicle.avg_consumption;
+          nextFuel = Math.max(0, Math.round((activeVehicle.fuel_level - consumedL) * 10000) / 10000);
+        }
+        setActiveVehicleState({ ...activeVehicle, current_km: newKm, fuel_level: nextFuel });
         return;
       }
-      await updateVehicleKm(activeVehicle.id, newKm);
+      await updateVehicleKm(activeVehicle.id, newKm, deductFuel);
       await reloadData();
     };
 
@@ -586,31 +612,48 @@ function App() {
     category: CategoryType;
     interval_km: number;
     interval_months: number;
+    interval_days: number;
     last_change_km: number;
     last_change_date: string;
+    due_date: string;
     partId?: number;
   }) => {
     if (!activeVehicle) return;
     if (isSamplePreviewMode) {
       if (data.partId) {
-        setPartsWithStats((prev) =>
+        setRawParts((prev) =>
           prev.map((p) =>
             p.id === data.partId
-              ? calculatePartStats(
-                  {
-                    ...p,
-                    name: data.name,
-                    category: data.category,
-                    interval_km: data.interval_km,
-                    interval_months: data.interval_months,
-                    last_change_km: data.last_change_km,
-                    last_change_date: data.last_change_date,
-                  },
-                  activeVehicle.current_km
-                )
+              ? {
+                  ...p,
+                  name: data.name,
+                  category: data.category,
+                  interval_km: data.interval_km,
+                  interval_months: data.interval_months,
+                  interval_days: data.interval_days,
+                  last_change_km: data.last_change_km,
+                  last_change_date: data.last_change_date,
+                  due_date: data.due_date,
+                }
               : p
           )
         );
+      } else {
+        setRawParts((prev) => [
+          ...prev,
+          {
+            id: Date.now(),
+            vehicle_id: activeVehicle.id,
+            name: data.name,
+            category: data.category,
+            interval_km: data.interval_km,
+            interval_months: data.interval_months,
+            interval_days: data.interval_days,
+            last_change_km: data.last_change_km,
+            last_change_date: data.last_change_date,
+            due_date: data.due_date,
+          },
+        ]);
       }
       setEditingPart(null);
       setIsPartConfigOpen(false);
@@ -624,7 +667,9 @@ function App() {
         data.interval_km,
         data.interval_months,
         data.last_change_km,
-        data.last_change_date
+        data.last_change_date,
+        data.interval_days,
+        data.due_date
       );
     } else {
       await createPart(
@@ -634,7 +679,9 @@ function App() {
         data.interval_km,
         data.interval_months,
         data.last_change_km,
-        data.last_change_date
+        data.last_change_date,
+        data.interval_days,
+        data.due_date
       );
     }
     setEditingPart(null);
@@ -644,7 +691,7 @@ function App() {
 
   const handleDeletePart = async (partId: number) => {
     if (isSamplePreviewMode) {
-      setPartsWithStats((prev) => prev.filter((p) => p.id !== partId));
+      setRawParts((prev) => prev.filter((p) => p.id !== partId));
       setEditingPart(null);
       setIsPartConfigOpen(false);
       return;
@@ -807,6 +854,37 @@ function App() {
     </div>
   ) : null;
 
+  const clockResetBannerNode =
+    clockSnapshot.isSystemClockReset && !dismissedClockBanner ? (
+      <div className="mb-3 cockpit-alert-warn rounded-2xl p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between space-y-2.5 sm:space-y-0 sm:space-x-3">
+        <div className="min-w-0">
+          <h2 className="text-sm sm:text-base font-black uppercase">
+            Relógio da central zerado (aguardando internet ou GPS) — usando referência{' '}
+            {clockSnapshot.dateText}
+          </h2>
+          <p className="text-xs sm:text-sm font-bold opacity-95 mt-0.5">
+            O Android marcou {clockSnapshot.systemDateText}. Assim que conectar à internet ou receber sinal de GPS, o cálculo de vencimento das peças será atualizado sozinho.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center cockpit-wrap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => clockSync.refreshNow()}
+            className="min-h-[44px] px-4 rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] font-black text-xs sm:text-sm"
+          >
+            Atualizar hora
+          </button>
+          <button
+            type="button"
+            onClick={() => setDismissedClockBanner(true)}
+            className="min-h-[44px] px-3 rounded-xl bg-black/25 hover:bg-black/40 font-black text-xs sm:text-sm uppercase"
+          >
+            Fechar
+          </button>
+        </div>
+      </div>
+    ) : null;
+
   if (outdatedWebView.outdated && !bypassOldWebView) {
     return (
       <div
@@ -931,6 +1009,7 @@ function App() {
         currentTab={currentTab}
         onSelectTab={(tab) => setCurrentTab(tab)}
         alertCount={alertCount}
+        clockSnapshot={clockSnapshot}
       />
 
       {/* Main Content Area */}
@@ -942,6 +1021,7 @@ function App() {
         {sampleModeBannerNode}
         {persistenceWarningBannerNode}
         {prevCrashBannerNode}
+        {clockResetBannerNode}
         {autoRestoredDate && (
           <div className="mb-3 cockpit-alert-ok rounded-2xl px-4 py-3 flex items-center justify-between space-x-3">
             <span className="font-black text-sm sm:text-base">
@@ -968,6 +1048,7 @@ function App() {
                 gpsSnapshot={isSamplePreviewMode ? null : gpsSnapshot}
                 onOpenFuelModal={() => setIsFuelModalOpen(true)}
                 onOpenFuelLevelModal={() => setIsFuelLevelModalOpen(true)}
+                onOpenConsumptionModal={() => setIsConsumptionModalOpen(true)}
                 onOpenKmModal={() => setIsKmModalOpen(true)}
                 onRenewPart={handleRenewPart}
                 onGoToParts={() => setCurrentTab('parts')}
@@ -977,6 +1058,7 @@ function App() {
             {currentTab === 'parts' && (
               <PartsView
                 parts={partsWithStats}
+                clockSnapshot={clockSnapshot}
                 onRenewPart={handleRenewPart}
                 onOpenConfigPart={(part) => {
                   setEditingPart(part);
@@ -1015,6 +1097,7 @@ function App() {
                 currentBgStyle={bgStyle}
                 activeVehicle={activeVehicle}
                 gpsSnapshot={isSamplePreviewMode ? null : gpsSnapshot}
+                clockSnapshot={clockSnapshot}
                 onEnsureGpsTracker={() => ensureGpsTracker(activeVehicle.id)}
                 onThemeChange={handleThemeChange}
                 onBgStyleChange={handleBgStyleChange}
@@ -1064,6 +1147,11 @@ function App() {
               unit="km"
               allowDecimals={false}
               quickAddOptions={[100, 500, 1000]}
+              deductFuelOption={{
+                currentKm: activeVehicle.current_km,
+                fuelLevel: activeVehicle.fuel_level,
+                avgConsumption: activeVehicle.avg_consumption,
+              }}
               onConfirm={handleConfirmKm}
               onClose={() => setIsKmModalOpen(false)}
             />

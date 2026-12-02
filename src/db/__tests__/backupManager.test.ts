@@ -126,7 +126,7 @@ describe('backupManager — backup pré-migração isolado da rotação de 3 có
     expect(preBefore30d).toHaveLength(1);
     expect(preBefore30d[0].id).toBe('pre-migracao-v3-2026-11-01.sqlite');
 
-    // Restauração lê os bytes originais pré-migração (marker 99)
+    // Restauração lê os bytes originais pré-migração (marker 99) mesmo independente da data do relógio
     let restoredMarker = 0;
     const mockStore = {
       restoreSqliteBinary: async (bytes: Uint8Array) => {
@@ -135,7 +135,9 @@ describe('backupManager — backup pré-migração isolado da rotação de 3 có
       },
     } as unknown as DataStore;
 
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(day29);
     const restored = await restoreFromAutoBackup(mockStore, preEntry!.id);
+    nowSpy.mockRestore();
     expect(restored.restored).toBe(true);
     expect(restoredMarker).toBe(99);
 

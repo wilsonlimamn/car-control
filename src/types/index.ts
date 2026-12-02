@@ -22,8 +22,10 @@ export interface Part {
   category: CategoryType;
   interval_km: number;
   interval_months: number;
+  interval_days: number; // 0 = desativado
   last_change_km: number;
   last_change_date: string; // YYYY-MM-DD
+  due_date: string; // YYYY-MM-DD opcional ('' = desativado)
 }
 
 export interface PartWithStats extends Part {
@@ -34,6 +36,7 @@ export interface PartWithStats extends Part {
   remainingDays: number;
   primaryMetric: 'km' | 'time';
   shortDueText: string; // "Vencida", "Faltam X km", "Faltam X dias"
+  targetDueDate: string; // Data prevista/fixa de vencimento (YYYY-MM-DD ou '')
 }
 
 export interface MaintenanceRecord {

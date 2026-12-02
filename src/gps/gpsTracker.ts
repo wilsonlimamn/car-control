@@ -7,6 +7,7 @@ import {
   updateSetting,
   updateTripProgress,
 } from '../db/sqlite';
+import { clockSync } from '../utils/clockSync';
 import { isLowPerfActive, recordBootWarning } from '../utils/diagnostics';
 import {
   accumulateCalibratedOdometer,
@@ -86,6 +87,7 @@ class GpsTrackerService {
 
   private onKmUpdatedCallbacks: Array<(vehicleId: number, nextKm: number) => void> = [];
   private subscribers: GpsSubscriber[] = [];
+  private inFlightKmByVehicle = new Map<number, number>();
 
   private snapshot: GpsUiSnapshot = {
     enabled: false,
@@ -103,6 +105,7 @@ class GpsTrackerService {
     lastReading: null,
     lastKmUpdateAt: null,
     lastKmVehicleId: null,
+    pendingKmM: 0,
   };
 
   private readSavedTrip(): PersistedActiveTrip | null {
@@ -253,6 +256,10 @@ class GpsTrackerService {
 
   private emitUi(immediate = false): void {
     const syncSnapshot = () => {
+      const inFlightKm = this.activeVehicleId
+        ? this.inFlightKmByVehicle.get(this.activeVehicleId) || 0
+        : 0;
+      const pendingKmM = Math.max(0, Math.round(this.calibratedBufferM + inFlightKm * 1000));
       this.snapshot = {
         ...this.snapshot,
         enabled: this.enabled,
@@ -264,6 +271,7 @@ class GpsTrackerService {
         currentSpeedKmh: Math.round(this.currentSpeedKmh * 10) / 10,
         velMaxKmh: Math.round(this.accState.velMaxKmh * 10) / 10,
         calibrationFactor: this.calibrationFactor,
+        pendingKmM,
       };
       const out = { ...this.snapshot };
       for (const cb of this.subscribers) {
@@ -686,6 +694,7 @@ class GpsTrackerService {
   private handleIncomingPoint(point: GpsPoint): void {
     const now = Date.now();
     this.lastReadingMs = now;
+    clockSync.notifyGpsClockSample(point.timestamp);
 
     // Basic coordinate/accuracy preview for Diagnostics even if throttled
     const readingValidAccuracy = Number.isFinite(point.accuracy) && point.accuracy >= 0 && point.accuracy <= 30;
@@ -803,8 +812,11 @@ class GpsTrackerService {
       if (kmToAdd > 0 && this.activeVehicleId) {
         const vehId = this.activeVehicleId;
         const nowIso = new Date().toISOString();
+        this.inFlightKmByVehicle.set(vehId, (this.inFlightKmByVehicle.get(vehId) || 0) + kmToAdd);
         void applyGpsKmIncrement(vehId, kmToAdd, nowIso)
           .then((nextKm) => {
+            const left = Math.max(0, (this.inFlightKmByVehicle.get(vehId) || 0) - kmToAdd);
+            this.inFlightKmByVehicle.set(vehId, left);
             this.snapshot = {
               ...this.snapshot,
               lastKmUpdateAt: nowIso,
@@ -814,6 +826,8 @@ class GpsTrackerService {
             this.emitUi(true);
           })
           .catch((err) => {
+            const left = Math.max(0, (this.inFlightKmByVehicle.get(vehId) || 0) - kmToAdd);
+            this.inFlightKmByVehicle.set(vehId, left);
             recordBootWarning(`GPS: falha ao somar km no veículo: ${(err as Error)?.message || err}`);
           });
         void this.flushTripToDb();

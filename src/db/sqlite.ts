@@ -214,9 +214,13 @@ function notifyManualKmListeners(vehicleId: number, newKm: number): void {
   }
 }
 
-export async function updateVehicleKm(vehicleId: number, newKm: number): Promise<void> {
+export async function updateVehicleKm(
+  vehicleId: number,
+  newKm: number,
+  deductFuel = false
+): Promise<void> {
   const store = await getReadyStore();
-  await store.updateVehicleKm(vehicleId, newKm);
+  await store.updateVehicleKm(vehicleId, newKm, deductFuel);
   await store.updateSetting('gpsLastKmAt', '');
   notifyManualKmListeners(vehicleId, newKm);
   scheduleAutoBackup(store);
@@ -269,7 +273,9 @@ export async function updatePart(
   interval_km: number,
   interval_months: number,
   last_change_km: number,
-  last_change_date: string
+  last_change_date: string,
+  interval_days = 0,
+  due_date = ''
 ): Promise<void> {
   const store = await getReadyStore();
   await store.updatePart(
@@ -279,7 +285,9 @@ export async function updatePart(
     interval_km,
     interval_months,
     last_change_km,
-    last_change_date
+    last_change_date,
+    interval_days,
+    due_date
   );
   scheduleAutoBackup(store);
 }
@@ -291,7 +299,9 @@ export async function createPart(
   interval_km: number,
   interval_months: number,
   last_change_km: number,
-  last_change_date: string
+  last_change_date: string,
+  interval_days = 0,
+  due_date = ''
 ): Promise<void> {
   const store = await getReadyStore();
   await store.createPart(
@@ -301,7 +311,9 @@ export async function createPart(
     interval_km,
     interval_months,
     last_change_km,
-    last_change_date
+    last_change_date,
+    interval_days,
+    due_date
   );
   scheduleAutoBackup(store);
 }

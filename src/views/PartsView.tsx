@@ -1,10 +1,12 @@
 import React, { useState } from 'react';
-import { Check, Filter, Calendar, Gauge, Plus, SlidersHorizontal } from 'lucide-react';
+import { Check, Filter, Calendar, Gauge, Plus, SlidersHorizontal, Clock } from 'lucide-react';
 import { CategoryType, PartWithStats } from '../types';
 import { formatDate, formatNumber } from '../utils/calculations';
+import type { ClockSnapshot } from '../utils/clockSync';
 
 interface PartsViewProps {
   parts: PartWithStats[];
+  clockSnapshot?: ClockSnapshot;
   onRenewPart: (partId: number) => void;
   onOpenConfigPart: (part: PartWithStats) => void;
   onOpenNewPart: () => void;
@@ -12,6 +14,7 @@ interface PartsViewProps {
 
 export const PartsView: React.FC<PartsViewProps> = ({
   parts,
+  clockSnapshot,
   onRenewPart,
   onOpenConfigPart,
   onOpenNewPart,
@@ -76,6 +79,19 @@ export const PartsView: React.FC<PartsViewProps> = ({
             <h2 className="text-3xl sm:text-4xl font-black cockpit-text-primary tracking-tight uppercase">
               Peças & Manutenção
             </h2>
+            {clockSnapshot && (
+              <div className="flex items-center space-x-2 mt-1 text-sm font-bold cockpit-text-secondary">
+                <Clock size={16} className={clockSnapshot.isSystemClockReset ? 'cockpit-status-warn' : 'text-[var(--accent-text)]'} />
+                <span className="font-mono-numbers">
+                  {clockSnapshot.dateText} · {clockSnapshot.timeText}
+                </span>
+                {clockSnapshot.isSystemClockReset && (
+                  <span className="cockpit-gps-badge-warn px-2 py-0.5 rounded-lg text-xs font-black">
+                    Aguardando sincronização
+                  </span>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="flex items-center space-x-3">
@@ -175,7 +191,7 @@ export const PartsView: React.FC<PartsViewProps> = ({
                       </span>
                     </div>
 
-                    <div className="text-sm font-semibold cockpit-text-muted flex items-center space-x-4">
+                    <div className="text-sm font-semibold cockpit-text-muted flex flex-wrap items-center cockpit-wrap-2">
                       <span className="flex items-center space-x-1.5">
                         <Gauge size={16} />
                         <span>
@@ -187,6 +203,17 @@ export const PartsView: React.FC<PartsViewProps> = ({
                         <Calendar size={16} />
                         <span>{formatDate(part.last_change_date)}</span>
                       </span>
+                      {part.targetDueDate && (
+                        <>
+                          <span>·</span>
+                          <span className="cockpit-text-secondary">
+                            {part.due_date ? 'Data fixa:' : 'Previsão:'}{' '}
+                            <strong className="cockpit-text-primary font-mono-numbers">
+                              {formatDate(part.targetDueDate)}
+                            </strong>
+                          </span>
+                        </>
+                      )}
                     </div>
                   </div>
                 </div>

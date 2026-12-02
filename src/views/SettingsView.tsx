@@ -20,6 +20,7 @@ import {
   Square,
   Sliders,
   Activity,
+  Clock,
 } from 'lucide-react';
 import type { GpsTestResult } from '../gps/gpsTracker';
 import type { GpsUiSnapshot } from '../gps/types';
@@ -57,9 +58,11 @@ import {
   getLowPerfPreference,
   isLowPerfActive,
   LowPerfPreference,
+  resolvePublicAssetPath,
   setLowPerfPreference,
 } from '../utils/diagnostics';
 import { usePWAInstall } from '../hooks/usePWAInstall';
+import { clockSync, type ClockSnapshot } from '../utils/clockSync';
 
 const CURRENT_APP_VERSION = (import.meta.env.VITE_APP_VERSION as string | undefined) || '1.0.0';
 
@@ -115,6 +118,7 @@ interface SettingsViewProps {
   currentBgStyle: BgStyleType;
   activeVehicle: Vehicle;
   gpsSnapshot?: GpsUiSnapshot | null;
+  clockSnapshot?: ClockSnapshot;
   onEnsureGpsTracker?: () => Promise<typeof import('../gps/gpsTracker').gpsTracker | null>;
   onThemeChange: (theme: ThemeType) => void;
   onBgStyleChange: (bg: BgStyleType) => void;
@@ -126,6 +130,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   currentBgStyle,
   activeVehicle,
   gpsSnapshot,
+  clockSnapshot,
   onEnsureGpsTracker,
   onThemeChange,
   onBgStyleChange,
@@ -677,7 +682,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       };
 
       const latestTag = (data.tag_name || '').replace(/^v/i, '');
-      const apkAsset = data.assets?.find((a) => a.name?.toLowerCase().endsWith('.apk'));
+      const apkAssets = (data.assets || []).filter((a) => a.name?.toLowerCase().endsWith('.apk'));
+      const apkAsset =
+        apkAssets.find((a) => !a.name?.toLowerCase().includes('latest')) || apkAssets[0];
       const downloadUrl = apkAsset?.browser_download_url;
 
       if (!latestTag) {
@@ -1482,6 +1489,97 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         )}
 
+        {/* Data e Hora do Sistema Android */}
+        {(() => {
+          const snap = clockSnapshot ?? clockSync.getSnapshot();
+          const sourceLabel =
+            snap.source === 'android-native'
+              ? 'Relógio nativo Android'
+              : snap.source === 'gps-fallback'
+              ? 'GPS (relógio da central zerado)'
+              : snap.source === 'saved-fallback'
+              ? 'Última data salva (relógio zerado)'
+              : 'Relógio do sistema';
+          const autoTimeLabel =
+            snap.autoTimeEnabled === true
+              ? 'Automática (Internet/Rede)'
+              : snap.autoTimeEnabled === false
+              ? 'Manual no Android'
+              : 'Gerenciada pelo Android';
+
+          return (
+            <div className="cockpit-subcard p-5 sm:p-6 rounded-2xl flex flex-col space-y-4">
+              <div className="flex flex-wrap items-center justify-between cockpit-wrap-3">
+                <div className="flex items-center space-x-3">
+                  <div className="cockpit-display w-12 h-12 rounded-xl flex items-center justify-center text-[var(--accent-text)] shrink-0">
+                    <Clock size={24} />
+                  </div>
+                  <div>
+                    <h4 className="text-lg font-black cockpit-text-primary">
+                      Data e Hora do Sistema Android
+                    </h4>
+                    <p className="text-xs sm:text-sm cockpit-text-secondary font-bold">
+                      Usada automaticamente no vencimento por meses, dias e data fixa das peças.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center cockpit-wrap-2">
+                  <span
+                    className={`px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-black ${
+                      snap.isSystemClockReset ? 'cockpit-alert-warn' : 'cockpit-alert-ok'
+                    }`}
+                  >
+                    {snap.isSystemClockReset ? 'Aguardando internet/GPS' : 'Sincronizado'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const updated = clockSync.refreshNow();
+                      setStatusMsg({
+                        text: updated.isSystemClockReset
+                          ? `Relógio da central ainda zerado (${updated.systemDateText}). Usando referência ${updated.dateText}.`
+                          : `Hora sincronizada: ${updated.dateText} às ${updated.timeText}.`,
+                      });
+                    }}
+                    className="cockpit-btn-secondary min-h-[44px] px-4 rounded-xl font-black text-xs sm:text-sm flex items-center space-x-2"
+                  >
+                    <RefreshCw size={16} />
+                    <span>Verificar hora</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
+                <div className="cockpit-display p-3.5 rounded-xl">
+                  <div className="text-[11px] font-black uppercase cockpit-text-muted">
+                    Data e hora em uso
+                  </div>
+                  <div className="text-base sm:text-lg font-black font-mono-numbers cockpit-text-primary mt-0.5">
+                    {snap.dateText} · {snap.timeText}
+                  </div>
+                </div>
+                <div className="cockpit-display p-3.5 rounded-xl">
+                  <div className="text-[11px] font-black uppercase cockpit-text-muted">
+                    Origem da hora
+                  </div>
+                  <div className="text-sm sm:text-base font-black cockpit-text-primary mt-0.5">
+                    {sourceLabel}
+                  </div>
+                </div>
+                <div className="cockpit-display p-3.5 rounded-xl">
+                  <div className="text-[11px] font-black uppercase cockpit-text-muted">
+                    Fuso / Hora automática
+                  </div>
+                  <div className="text-xs sm:text-sm font-black cockpit-text-primary mt-0.5 break-words">
+                    {snap.timeZone} • {autoTimeLabel}
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
         {/* Atualização pelo GitHub (APK) */}
         <div className="cockpit-subcard p-6 rounded-2xl flex flex-col space-y-4">
           <div className="flex flex-wrap items-center justify-between cockpit-wrap-3">
@@ -1525,33 +1623,69 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
 
           {updateInfo.status === 'available' && (
-            <div className="cockpit-alert-warn p-4 rounded-2xl flex flex-wrap items-center justify-between cockpit-wrap-3">
-              <div>
-                <p className="text-base font-black">
-                  Nova versão disponível: v{updateInfo.latestVersion}
-                </p>
-                <p className="text-[14px] font-bold opacity-90">
-                  Baixe e instale o novo APK por cima do atual sem perder seus dados.
-                </p>
+            <div className="cockpit-alert-warn p-4 rounded-2xl flex flex-col space-y-3">
+              <div className="flex flex-wrap items-center justify-between cockpit-wrap-3">
+                <div>
+                  <p className="text-base font-black">
+                    Nova versão disponível: v{updateInfo.latestVersion}
+                  </p>
+                  <p className="text-[14px] font-bold opacity-90">
+                    Baixe no navegador e instale o novo APK por cima do atual sem perder seus dados.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center cockpit-wrap-2">
+                  {updateInfo.downloadUrl ? (
+                    <a
+                      href={updateInfo.downloadUrl}
+                      target={isNativeCapacitorPlatform() ? undefined : '_blank'}
+                      rel={isNativeCapacitorPlatform() ? undefined : 'noopener noreferrer'}
+                      onClick={() => {
+                        setStatusMsg({
+                          text: 'Abrindo download do APK no navegador do sistema… Após baixar, toque no arquivo para instalar.',
+                        });
+                      }}
+                      className="min-h-[58px] px-6 rounded-2xl bg-[var(--accent)] hover:brightness-110 active:scale-95 text-[var(--accent-fg)] font-black text-base flex items-center justify-center space-x-2 shadow-md"
+                    >
+                      <Download size={20} strokeWidth={2.8} />
+                      <span>Baixar APK v{updateInfo.latestVersion}</span>
+                    </a>
+                  ) : null}
+
+                  {(updateInfo.downloadUrl || updateInfo.releasePageUrl) && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const targetUrl = updateInfo.downloadUrl || updateInfo.releasePageUrl || '';
+                        const copied = await copyTextWithFallback(targetUrl);
+                        setStatusMsg({
+                          text: copied
+                            ? 'Link do APK copiado! Cole no navegador da central se o download não abrir.'
+                            : targetUrl,
+                        });
+                      }}
+                      className="cockpit-btn-secondary min-h-[58px] px-4 rounded-2xl font-black text-sm flex items-center justify-center space-x-2"
+                    >
+                      <Copy size={18} />
+                      <span>Copiar link</span>
+                    </button>
+                  )}
+
+                  {!updateInfo.downloadUrl && updateInfo.releasePageUrl ? (
+                    <a
+                      href={updateInfo.releasePageUrl}
+                      target={isNativeCapacitorPlatform() ? undefined : '_blank'}
+                      rel={isNativeCapacitorPlatform() ? undefined : 'noopener noreferrer'}
+                      className="min-h-[58px] px-6 rounded-2xl bg-[var(--accent)] hover:brightness-110 active:scale-95 text-[var(--accent-fg)] font-black text-base flex items-center justify-center space-x-2 shadow-md"
+                    >
+                      <ExternalLink size={20} />
+                      <span>Abrir Release</span>
+                    </a>
+                  ) : null}
+                </div>
               </div>
-              {updateInfo.downloadUrl ? (
-                <a
-                  href={updateInfo.downloadUrl}
-                  download
-                  className="min-h-[58px] px-6 rounded-2xl bg-[var(--accent)] hover:brightness-110 active:scale-95 text-[var(--accent-fg)] font-black text-base flex items-center justify-center space-x-2 shadow-md"
-                >
-                  <Download size={20} strokeWidth={2.8} />
-                  <span>Baixar APK v{updateInfo.latestVersion}</span>
-                </a>
-              ) : updateInfo.releasePageUrl ? (
-                <a
-                  href={updateInfo.releasePageUrl}
-                  className="min-h-[58px] px-6 rounded-2xl bg-[var(--accent)] hover:brightness-110 active:scale-95 text-[var(--accent-fg)] font-black text-base flex items-center justify-center space-x-2 shadow-md"
-                >
-                  <ExternalLink size={20} />
-                  <span>Abrir Release</span>
-                </a>
-              ) : null}
+              <p className="text-xs font-bold opacity-85">
+                Dica: se aparecer erro de &quot;App não instalado&quot; porque o APK atual foi compilado localmente no PC (assinatura diferente do GitHub), faça um backup acima, desinstale o antigo uma única vez e instale o do GitHub.
+              </p>
             </div>
           )}
 
@@ -1600,6 +1734,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <span>Redefinir Padrões</span>
             </button>
           )}
+        </div>
+
+        {/* Créditos do Desenvolvedor */}
+        <div className="pt-3 border-t cockpit-divider flex flex-wrap items-center justify-between cockpit-wrap-3 text-sm cockpit-text-secondary font-bold">
+          <div className="flex items-center space-x-3">
+            <img
+              src={resolvePublicAssetPath('assets/logo-3facil.png')}
+              alt="3FACIL"
+              className="w-28 h-auto block shrink-0"
+            />
+            <span>
+              Desenvolvido por <strong className="cockpit-text-primary">3facil.com</strong>
+            </span>
+          </div>
+          <span className="text-xs font-mono-numbers cockpit-text-muted">
+            Car Control v{CURRENT_APP_VERSION}
+          </span>
         </div>
       </div>
     </div>

@@ -128,7 +128,7 @@ function createAncientMinimalLegacyDatabase(): Database {
 }
 
 describe('migrations — migrações seguras SQLite e paridade de esquema', () => {
-  it('banco novo vazio: cria todas as tabelas e registra versões 1, 2 e 3', async () => {
+  it('banco novo vazio: cria todas as tabelas e registra versões 1, 2, 3 e 4', async () => {
     const db = new SQL.Database();
     let backupCalls = 0;
 
@@ -140,7 +140,7 @@ describe('migrations — migrações seguras SQLite e paridade de esquema', () =
     });
 
     expect(result.changed).toBe(true);
-    expect(result.appliedVersions).toEqual([1, 2, 3]);
+    expect(result.appliedVersions).toEqual([1, 2, 3, 4]);
     expect(result.equivalentVersions).toEqual([]);
     expect(result.backupSaved).toBe(false);
     expect(backupCalls).toBe(0);
@@ -155,7 +155,7 @@ describe('migrations — migrações seguras SQLite e paridade de esquema', () =
       result.db,
       'SELECT version, name FROM schema_migrations ORDER BY version ASC'
     );
-    expect(applied.map((r) => r.version)).toEqual([1, 2, 3]);
+    expect(applied.map((r) => r.version)).toEqual([1, 2, 3, 4]);
 
     const drift = inspectSchemaDrift(result.db);
     expect(drift.missingTables).toEqual([]);
@@ -164,15 +164,15 @@ describe('migrations — migrações seguras SQLite e paridade de esquema', () =
     result.db.close();
   });
 
-  it('banco antigo v1 com dados reais sem schema_migrations: marca 001 aplicada, grava backup v3, roda 002+003 e mantém dados intactos', async () => {
+  it('banco antigo v1 com dados reais sem schema_migrations: marca 001 aplicada, grava backup v4, roda 002+003+004 e mantém dados intactos', async () => {
     const legacyDb = createLegacyV1DatabaseWithRealData();
     const backups: Array<{ bytes: Uint8Array; targetVersion: number }> = [];
 
     const prePlan = inspectMigrationPlan(legacyDb);
     expect(prePlan.equivalentToRegister.map((m) => m.version)).toEqual([1]);
-    expect(prePlan.pendingMigrations.map((m) => m.version)).toEqual([2, 3]);
+    expect(prePlan.pendingMigrations.map((m) => m.version)).toEqual([2, 3, 4]);
     expect(prePlan.hasUserData).toBe(true);
-    expect(prePlan.targetVersion).toBe(3);
+    expect(prePlan.targetVersion).toBe(4);
 
     const result = await runMigrationsWithBackup(legacyDb, {
       saveBackup: async (bytes, targetVersion) => {
@@ -183,12 +183,12 @@ describe('migrations — migrações seguras SQLite e paridade de esquema', () =
 
     expect(result.changed).toBe(true);
     expect(result.equivalentVersions).toEqual([1]);
-    expect(result.appliedVersions).toEqual([2, 3]);
+    expect(result.appliedVersions).toEqual([2, 3, 4]);
     expect(result.backupSaved).toBe(true);
     expect(result.restoredFromBackup).toBe(false);
-    expect(result.targetVersion).toBe(3);
+    expect(result.targetVersion).toBe(4);
     expect(backups).toHaveLength(1);
-    expect(backups[0].targetVersion).toBe(3);
+    expect(backups[0].targetVersion).toBe(4);
     expect(backups[0].bytes.length).toBeGreaterThan(0);
 
     const tables = getExistingTableNames(result.db);
@@ -241,6 +241,8 @@ describe('migrations — migrações seguras SQLite e paridade de esquema', () =
       'vehicles.is_active',
       'parts.category',
       'parts.interval_months',
+      'parts.interval_days',
+      'parts.due_date',
     ]);
 
     const result = await runMigrationsWithBackup(ancientDb, {
@@ -281,7 +283,7 @@ describe('migrations — migrações seguras SQLite e paridade de esquema', () =
       is_active: 0,
     });
 
-    // Peça antiga intacta e com defaults de category e interval_months
+    // Peça antiga intacta e com defaults de category, interval_months, interval_days e due_date
     const parts = queryAll<Part>(result.db, 'SELECT * FROM parts');
     expect(parts).toHaveLength(1);
     expect(parts[0]).toEqual({
@@ -291,8 +293,10 @@ describe('migrations — migrações seguras SQLite e paridade de esquema', () =
       category: 'motor',
       interval_km: 5000,
       interval_months: 12,
+      interval_days: 0,
       last_change_km: 61500,
       last_change_date: '2026-05-10',
+      due_date: '',
     });
 
     // Todos os recursos atuais operam normalmente sobre o banco migrado:
@@ -371,9 +375,9 @@ describe('migrations — migrações seguras SQLite e paridade de esquema', () =
 
     expect(result.backupSaved).toBe(true);
     expect(savedBackupBytes).not.toBeNull();
-    expect(savedTargetVer).toBe(3);
+    expect(savedTargetVer).toBe(4);
     expect(result.equivalentVersions).toEqual([1]);
-    expect(result.appliedVersions).toEqual([2, 3]);
+    expect(result.appliedVersions).toEqual([2, 3, 4]);
     expect(getExistingTableNames(result.db).has('viagens')).toBe(true);
 
     const vehicles = queryAll<{ name: string; current_km: number }>(
@@ -428,8 +432,8 @@ describe('migrations — migrações seguras SQLite e paridade de esquema', () =
     const brokenMigrations: SqliteMigration[] = [
       ...DB_MIGRATIONS,
       {
-        version: 4,
-        name: '004_broken_migration',
+        version: 5,
+        name: '005_broken_migration',
         sql: `
           UPDATE vehicles SET current_km = 1;
           CREATE TABLE broken_table (

@@ -189,7 +189,7 @@ export function buildCsvReport(
   lines.push('');
   lines.push('STATUS DAS PEÇAS CADASTRADAS');
   lines.push(
-    'Peça;Categoria;Intervalo KM;Intervalo Meses;Última Troca KM;Última Troca Data;Km Rodados;Meses Decorridos;Desgaste %;Status'
+    'Peça;Categoria;Intervalo KM;Intervalo Meses;Intervalo Dias;Data Fixa Vencimento;Última Troca KM;Última Troca Data;Km Rodados;Meses Decorridos;Desgaste %;Status'
   );
 
   const today = new Date();
@@ -209,7 +209,7 @@ export function buildCsvReport(
     else if (wear >= 80) statusText = 'Trocar em breve';
 
     lines.push(
-      `"${p.name}";"${p.category}";${p.interval_km};${p.interval_months};${p.last_change_km};"${p.last_change_date}";${kmDriven};${monthsPassed};${wear}%;"${statusText}"`
+      `"${p.name}";"${p.category}";${p.interval_km};${p.interval_months};${p.interval_days || 0};"${p.due_date || ''}";${p.last_change_km};"${p.last_change_date}";${kmDriven};${monthsPassed};${wear}%;"${statusText}"`
     );
   }
 

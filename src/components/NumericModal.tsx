@@ -1,5 +1,6 @@
-import React, { useState, useEffect } from 'react';
-import { Delete, X, Check } from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
+import { Delete, X, Check, Fuel } from 'lucide-react';
+import { formatDecimal } from '../utils/calculations';
 
 interface NumericModalProps {
   isOpen: boolean;
@@ -10,7 +11,12 @@ interface NumericModalProps {
   allowDecimals?: boolean;
   quickAddOptions?: number[];
   maxLimit?: number;
-  onConfirm: (val: number) => void;
+  deductFuelOption?: {
+    currentKm: number;
+    fuelLevel: number;
+    avgConsumption: number;
+  };
+  onConfirm: (val: number, deductFuel?: boolean) => void;
   onClose: () => void;
 }
 
@@ -23,16 +29,45 @@ export const NumericModal: React.FC<NumericModalProps> = ({
   allowDecimals = false,
   quickAddOptions,
   maxLimit,
+  deductFuelOption,
   onConfirm,
   onClose,
 }) => {
   const [valStr, setValStr] = useState<string>('');
+  const [deductFuel, setDeductFuel] = useState<boolean>(false);
+  const deductTouchedRef = useRef<boolean>(false);
 
   useEffect(() => {
     if (isOpen) {
+      deductTouchedRef.current = false;
       setValStr(initialValue > 0 ? String(initialValue) : '');
     }
   }, [isOpen, initialValue]);
+
+  const parsedNum = valStr === '' ? 0 : parseFloat(valStr);
+  const deltaKm =
+    deductFuelOption && !isNaN(parsedNum) ? parsedNum - deductFuelOption.currentKm : 0;
+  const canDeductFuel = Boolean(
+    deductFuelOption && deltaKm > 0 && deductFuelOption.avgConsumption > 0
+  );
+  const estimatedConsumedL =
+    canDeductFuel && deductFuelOption
+      ? Math.min(deductFuelOption.fuelLevel, deltaKm / deductFuelOption.avgConsumption)
+      : 0;
+
+  useEffect(() => {
+    if (!isOpen || deductTouchedRef.current) return;
+    if (
+      deductFuelOption &&
+      deductFuelOption.avgConsumption > 0 &&
+      deltaKm > 0 &&
+      deltaKm <= Math.max(50, deductFuelOption.fuelLevel * deductFuelOption.avgConsumption * 1.15)
+    ) {
+      setDeductFuel(true);
+    } else {
+      setDeductFuel(false);
+    }
+  }, [isOpen, deltaKm, deductFuelOption]);
 
   if (!isOpen) return null;
 
@@ -69,7 +104,7 @@ export const NumericModal: React.FC<NumericModalProps> = ({
   const handleConfirm = () => {
     const num = valStr === '' ? 0 : parseFloat(valStr);
     if (!isNaN(num)) {
-      onConfirm(num);
+      onConfirm(num, canDeductFuel ? deductFuel : false);
     }
   };
 
@@ -169,6 +204,39 @@ export const NumericModal: React.FC<NumericModalProps> = ({
                 </button>
               )}
             </div>
+          )}
+
+          {canDeductFuel && (
+            <button
+              type="button"
+              role="switch"
+              aria-checked={deductFuel}
+              onClick={() => {
+                deductTouchedRef.current = true;
+                setDeductFuel((prev) => !prev);
+              }}
+              className={`w-full min-h-[44px] px-3 py-1.5 rounded-xl border flex items-center justify-between space-x-2 text-left transition-all ${
+                deductFuel
+                  ? 'bg-[var(--accent-muted)] border-[var(--accent-border)] cockpit-text-primary'
+                  : 'cockpit-subcard cockpit-text-secondary'
+              }`}
+            >
+              <span className="flex items-center space-x-2 min-w-0 text-[13px] font-bold">
+                <Fuel size={16} className="text-[var(--accent-text)] shrink-0" />
+                <span className="truncate">
+                  Descontar combustível (-{formatDecimal(estimatedConsumedL, 1)} L)
+                </span>
+              </span>
+              <span
+                className={`px-2 py-0.5 rounded-lg text-[11px] font-black uppercase shrink-0 ${
+                  deductFuel
+                    ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                    : 'cockpit-btn-secondary'
+                }`}
+              >
+                {deductFuel ? 'Sim' : 'Não'}
+              </span>
+            </button>
           )}
 
           {/* Action Buttons */}

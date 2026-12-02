@@ -1,17 +1,21 @@
 import React from 'react';
 import { Gauge, Wrench, Car, Sliders, LucideIcon } from 'lucide-react';
 import { TabType } from '../types';
+import type { ClockSnapshot } from '../utils/clockSync';
+import { resolvePublicAssetPath } from '../utils/diagnostics';
 
 interface NavigationProps {
   currentTab: TabType;
   onSelectTab: (tab: TabType) => void;
   alertCount: number;
+  clockSnapshot?: ClockSnapshot;
 }
 
 export const Navigation: React.FC<NavigationProps> = ({
   currentTab,
   onSelectTab,
   alertCount,
+  clockSnapshot,
 }) => {
   const navItems: { id: TabType; label: string; icon: LucideIcon }[] = [
     { id: 'home', label: 'Início', icon: Gauge },
@@ -65,6 +69,38 @@ export const Navigation: React.FC<NavigationProps> = ({
               </button>
             );
           })}
+
+          {clockSnapshot && (
+            <div
+              title={
+                clockSnapshot.isSystemClockReset
+                  ? 'Relógio da central zerado; aguardando internet ou GPS'
+                  : `Hora Android (${clockSnapshot.timeZone})`
+              }
+              className="w-[116px] shrink-0 px-2 py-1.5 rounded-xl cockpit-subcard text-center flex flex-col items-center justify-center leading-tight"
+            >
+              <div className="flex items-center space-x-1 font-mono-numbers text-[12px] font-black cockpit-text-primary">
+                <span
+                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                    clockSnapshot.isSystemClockReset ? 'bg-amber-400' : 'bg-emerald-500'
+                  }`}
+                />
+                <span>{clockSnapshot.timeText}</span>
+              </div>
+              <span className="font-mono-numbers text-[11px] font-bold cockpit-text-muted mt-0.5">
+                {clockSnapshot.dateText}
+              </span>
+            </div>
+          )}
+
+          <div className="w-[116px] shrink-0 flex items-center justify-center pt-0.5">
+            <img
+              src={resolvePublicAssetPath('assets/logo-3facil.png')}
+              alt="3FACIL"
+              title="3facil.com"
+              className="w-full h-auto block"
+            />
+          </div>
         </nav>
       </aside>
 

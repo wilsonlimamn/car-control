@@ -20,6 +20,7 @@ interface HomeViewProps {
   gpsSnapshot?: GpsUiSnapshot | null;
   onOpenFuelModal: () => void;
   onOpenFuelLevelModal?: () => void;
+  onOpenConsumptionModal?: () => void;
   onOpenKmModal: () => void;
   onRenewPart: (partId: number) => void;
   onGoToParts: () => void;
@@ -31,6 +32,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   gpsSnapshot,
   onOpenFuelModal,
   onOpenFuelLevelModal,
+  onOpenConsumptionModal,
   onOpenKmModal,
   onRenewPart,
   onGoToParts,
@@ -45,8 +47,12 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const visibleAlerts = alertParts.slice(0, 3);
   const hiddenAlertsCount = Math.max(0, alertCount - 3);
 
-  // Autonomia calculation
-  const fuelLiters = Math.max(0, vehicle.fuel_level);
+  // Autonomia calculation (considerando distância GPS pendente abaixo de 1 km para atualizar em tempo real)
+  const pendingSubKm =
+    gpsSnapshot?.enabled && gpsSnapshot.pendingKmM > 0 ? gpsSnapshot.pendingKmM / 1000 : 0;
+  const liveConsumedL =
+    vehicle.avg_consumption > 0 ? pendingSubKm / vehicle.avg_consumption : 0;
+  const fuelLiters = Math.max(0, vehicle.fuel_level - liveConsumedL);
   const tankCapacity = Math.max(1, vehicle.tank_capacity);
   const fuelPercent = Math.min(100, Math.max(0, (fuelLiters / tankCapacity) * 100));
   const estimatedRangeKm = Math.round(fuelLiters * vehicle.avg_consumption);
@@ -274,13 +280,28 @@ export const HomeView: React.FC<HomeViewProps> = ({
               </div>
             </div>
 
-            <div className="text-right">
-              <span className="text-[14px] cockpit-text-muted font-bold uppercase mr-1.5">Média</span>
-              <span className="cockpit-home-avg-val font-mono-numbers font-black cockpit-text-primary">
-                {formatDecimal(vehicle.avg_consumption)}{' '}
-                <span className="text-[14px] cockpit-text-secondary font-bold">km/L</span>
-              </span>
-            </div>
+            {onOpenConsumptionModal ? (
+              <button
+                type="button"
+                onClick={onOpenConsumptionModal}
+                aria-label="Editar consumo médio do veículo"
+                className="cockpit-btn-secondary px-2.5 py-1 rounded-xl flex items-baseline space-x-1.5 active:scale-95 transition-all shrink-0"
+              >
+                <span className="text-[13px] cockpit-text-muted font-bold uppercase">Média</span>
+                <span className="cockpit-home-avg-val font-mono-numbers font-black cockpit-text-primary">
+                  {formatDecimal(vehicle.avg_consumption)}{' '}
+                  <span className="text-[13px] cockpit-text-secondary font-bold">km/L</span>
+                </span>
+              </button>
+            ) : (
+              <div className="text-right">
+                <span className="text-[14px] cockpit-text-muted font-bold uppercase mr-1.5">Média</span>
+                <span className="cockpit-home-avg-val font-mono-numbers font-black cockpit-text-primary">
+                  {formatDecimal(vehicle.avg_consumption)}{' '}
+                  <span className="text-[14px] cockpit-text-secondary font-bold">km/L</span>
+                </span>
+              </div>
+            )}
           </div>
 
           {/* Anel circular HUD */}
@@ -315,14 +336,15 @@ export const HomeView: React.FC<HomeViewProps> = ({
               </svg>
 
               {/* Centro do Anel */}
-              <div className="absolute top-0 right-0 bottom-0 left-0 flex flex-col items-center justify-center text-center select-none pointer-events-none px-5">
-                <span
-                  className={`font-mono-numbers cockpit-hud-range-num font-black tracking-tight leading-none ${
+              <div className="absolute top-0 right-0 bottom-0 left-0 flex flex-col items-center justify-center text-center select-none pointer-events-none px-4">
+                <div
+                  className={`font-mono-numbers cockpit-hud-range-num font-black tracking-tight leading-none whitespace-nowrap ${
                     isFuelLow ? 'cockpit-status-exp' : 'cockpit-text-primary'
                   }`}
                 >
                   {formatNumber(estimatedRangeKm)}
-                </span>
+                  <span className="text-[0.38em] cockpit-text-secondary font-black ml-1">km</span>
+                </div>
                 <span className="cockpit-hud-range-label font-black cockpit-text-secondary uppercase tracking-widest mt-1">
                   autonomia
                 </span>
@@ -340,6 +362,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     : 'bg-[var(--accent)] shadow-[0_0_12px_var(--accent-glow)]'
                 }`}
                 style={{ width: `${fuelPercent}%` }}
+              />
+              <span
+                aria-hidden="true"
+                className="cockpit-tank-tick pointer-events-none absolute top-0 bottom-0 left-[20%] w-[2px]"
+              />
+              <span
+                aria-hidden="true"
+                className="cockpit-tank-tick pointer-events-none absolute top-0 bottom-0 left-1/2 w-[2px]"
               />
             </div>
             <div className="flex justify-between items-center text-[14px] font-black cockpit-text-secondary tracking-wide px-0.5 leading-none">
@@ -368,7 +398,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 aria-label="Ajustar nível atual do tanque em litros"
                 className="cockpit-btn-secondary cockpit-home-cta-btn px-4 rounded-2xl active:scale-98 font-black flex items-center justify-center space-x-1.5 shrink-0 transition-all"
               >
-                <Droplet size={20} className="text-cyan-400 shrink-0" />
+                <Droplet size={20} className="cockpit-droplet-icon shrink-0" />
                 <span>Ajustar L</span>
               </button>
             )}
@@ -382,8 +412,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
           {/* Card Odômetro Digital */}
           <div className="cockpit-card cockpit-right-top cockpit-home-card-sm-pad rounded-3xl flex flex-col justify-between space-y-2 relative overflow-hidden">
             <div className="flex items-center justify-between space-x-2 shrink-0">
-              <span className="text-[14px] uppercase tracking-widest cockpit-text-secondary font-black truncate">
-                Veículo Ativo
+              <span className="text-[14px] uppercase tracking-wider cockpit-text-secondary font-black truncate min-w-0">
+                {vehicle.name || 'Veículo Ativo'}
               </span>
               <div className="flex items-center space-x-2 shrink-0">
                 {(() => {
@@ -391,20 +421,15 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   const isActive = !isOff && gpsSnapshot.signalStatus === 'active';
                   const label = isOff ? 'GPS desligado' : isActive ? 'GPS ativo' : 'Sem sinal';
                   const badgeStyle = isOff
-                    ? 'cockpit-subcard cockpit-text-muted'
+                    ? 'cockpit-gps-badge-off'
                     : isActive
-                    ? 'bg-emerald-500/20 border border-emerald-500/50 text-emerald-400'
-                    : 'bg-amber-500/20 border border-amber-500/50 text-amber-300';
-                  const dotColor = isOff
-                    ? 'bg-slate-500'
-                    : isActive
-                    ? 'bg-emerald-400'
-                    : 'bg-amber-400';
+                    ? 'cockpit-gps-badge-active'
+                    : 'cockpit-gps-badge-warn';
                   return (
                     <span
-                      className={`px-2.5 py-0.5 rounded-xl text-[11px] sm:text-[12px] font-black flex items-center space-x-1.5 whitespace-nowrap ${badgeStyle}`}
+                      className={`px-2.5 py-0.5 rounded-xl text-[12px] font-black flex items-center space-x-1.5 whitespace-nowrap ${badgeStyle}`}
                     >
-                      <span className={`w-2 h-2 rounded-full shrink-0 ${dotColor}`} />
+                      <span className="w-2 h-2 rounded-full shrink-0 bg-current" />
                       <span>{label}</span>
                     </span>
                   );
@@ -427,6 +452,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 const showGpsBadge =
                   Boolean(gpsSnapshot?.lastKmUpdateAt) && gpsSnapshot?.lastKmVehicleId === vehicle.id;
                 const showTripDist = Boolean(gpsSnapshot?.enabled || gpsSnapshot?.tripActive);
+                const showSpeed = Boolean(gpsSnapshot?.tripActive && gpsSnapshot.currentSpeedKmh >= 1);
                 if (!showGpsBadge && !showTripDist) return null;
                 const tripKm = (gpsSnapshot?.tripDistanceM || 0) / 1000;
                 const formattedTime =
@@ -434,15 +460,20 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     ? formatGpsTimestamp(gpsSnapshot.lastKmUpdateAt)
                     : '';
                 return (
-                  <div className="flex flex-wrap items-center justify-center cockpit-wrap-2 mt-1 text-[11px] sm:text-[12px] font-bold leading-tight">
+                  <div className="flex flex-wrap items-center justify-center cockpit-wrap-2 mt-1.5 text-[12px] sm:text-[13px] font-bold leading-tight">
                     {showGpsBadge && (
-                      <span className="px-2 py-0.5 rounded-lg bg-[var(--accent)]/15 border border-[var(--accent-border)] text-[var(--accent-text)] font-black whitespace-nowrap">
+                      <span className="px-2 py-0.5 rounded-lg bg-[var(--accent-muted)] border border-[var(--accent-border)] text-[var(--accent-text)] font-black whitespace-nowrap">
                         km via GPS{formattedTime ? ` · ${formattedTime}` : ''}
                       </span>
                     )}
                     {showTripDist && (
                       <span className="cockpit-text-secondary font-mono-numbers whitespace-nowrap">
-                        Viagem atual: <strong className="cockpit-text-primary">{formatDecimal(tripKm, 2)} km</strong>
+                        Viagem: <strong className="cockpit-text-primary">{formatDecimal(tripKm, 2)} km</strong>
+                      </span>
+                    )}
+                    {showSpeed && (
+                      <span className="px-2 py-0.5 rounded-lg cockpit-subcard font-mono-numbers cockpit-text-primary font-black whitespace-nowrap">
+                        {Math.round(gpsSnapshot!.currentSpeedKmh)} km/h
                       </span>
                     )}
                   </div>

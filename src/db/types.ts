@@ -54,7 +54,7 @@ export interface DataStore {
     tankCapacity?: number,
     avgConsumption?: number
   ): Promise<void>;
-  updateVehicleKm(vehicleId: number, newKm: number): Promise<void>;
+  updateVehicleKm(vehicleId: number, newKm: number, deductFuel?: boolean): Promise<void>;
   updateFuelLevel(vehicleId: number, fuelLevel: number): Promise<void>;
   addFuel(vehicleId: number, addedLitros: number): Promise<void>;
   updateAvgConsumption(vehicleId: number, avgConsumption: number): Promise<void>;
@@ -67,7 +67,9 @@ export interface DataStore {
     interval_km: number,
     interval_months: number,
     last_change_km: number,
-    last_change_date: string
+    last_change_date: string,
+    interval_days?: number,
+    due_date?: string
   ): Promise<void>;
   createPart(
     vehicleId: number,
@@ -76,7 +78,9 @@ export interface DataStore {
     interval_km: number,
     interval_months: number,
     last_change_km: number,
-    last_change_date: string
+    last_change_date: string,
+    interval_days?: number,
+    due_date?: string
   ): Promise<void>;
   deletePart(partId: number): Promise<void>;
   getHistory(vehicleId: number): Promise<MaintenanceRecord[]>;

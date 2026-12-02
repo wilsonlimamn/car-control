@@ -63,4 +63,5 @@ export interface GpsUiSnapshot {
   lastReading: GpsReadingSnapshot | null;
   lastKmUpdateAt: string | null;
   lastKmVehicleId: number | null;
+  pendingKmM: number;
 }

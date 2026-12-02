@@ -308,4 +308,49 @@ describe('gpsMath — motor de cálculo GPS', () => {
     const finalVehicle = await dbMod.getActiveVehicle();
     expect(finalVehicle?.current_km).toBe(50500);
   });
+
+  it('desconta combustível do tanque e reduz autonomia nos incrementos de GPS e edição manual opt-in', async () => {
+    const memStorage = createMemoryStorage();
+    const wasmBytes = fs.readFileSync(path.resolve(process.cwd(), 'public/sql-wasm.wasm'));
+
+    vi.stubGlobal('localStorage', memStorage);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (String(url).includes('sql-wasm.wasm')) {
+          return new Response(wasmBytes, { status: 200 });
+        }
+        return new Response('', { status: 404 });
+      })
+    );
+
+    const dbMod = await import('../../db/sqlite');
+    await dbMod.initDatabase();
+
+    // Veículo com tanque 50 L, consumo 11 km/L e 25 L atuais
+    const vehicle = await dbMod.createVehicle('Onix Teste', 'AUT-1234', 10000, 50, 11, 25);
+
+    // +11 km via GPS deve consumir exatamente 1,0 L (11 / 11) -> 24 L
+    const km1 = await dbMod.applyGpsKmIncrement(vehicle.id, 11, '2026-03-01T11:00:00.000Z');
+    expect(km1).toBe(10011);
+    const vAfterGps = await dbMod.getActiveVehicle();
+    expect(vAfterGps?.fuel_level).toBe(24);
+
+    // Edição manual sem descontar combustível preserva os 24 L
+    await dbMod.updateVehicleKm(vehicle.id, 10033, false);
+    const vManualKeep = await dbMod.getActiveVehicle();
+    expect(vManualKeep?.current_km).toBe(10033);
+    expect(vManualKeep?.fuel_level).toBe(24);
+
+    // Edição manual com deductFuel = true (+22 km a 11 km/L) desconta 2,0 L -> 22 L
+    await dbMod.updateVehicleKm(vehicle.id, 10055, true);
+    const vManualDeduct = await dbMod.getActiveVehicle();
+    expect(vManualDeduct?.current_km).toBe(10055);
+    expect(vManualDeduct?.fuel_level).toBe(22);
+
+    // Incremento GPS maior que o restante no tanque limita o combustível em 0 (nunca negativo)
+    await dbMod.applyGpsKmIncrement(vehicle.id, 500, '2026-03-01T12:00:00.000Z');
+    const vClamped = await dbMod.getActiveVehicle();
+    expect(vClamped?.fuel_level).toBe(0);
+  });
 });

@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { X, Check, Wrench, Trash2, Info, Calendar, Gauge } from 'lucide-react';
+import { X, Check, Wrench, Trash2, Info, Calendar, Gauge, CalendarClock } from 'lucide-react';
 import { CategoryType, PartWithStats } from '../types';
-import { getTodayIso, formatNumber } from '../utils/calculations';
+import { addToIsoDate, formatDate, getTodayIso, formatNumber } from '../utils/calculations';
 
 interface PartConfigModalProps {
   isOpen: boolean;
@@ -13,8 +13,10 @@ interface PartConfigModalProps {
     category: CategoryType;
     interval_km: number;
     interval_months: number;
+    interval_days: number;
     last_change_km: number;
     last_change_date: string;
+    due_date: string;
     partId?: number;
   }) => void;
   onDelete?: (partId: number) => void;
@@ -32,8 +34,10 @@ export const PartConfigModal: React.FC<PartConfigModalProps> = ({
   const [category, setCategory] = useState<CategoryType>('motor');
   const [intervalKm, setIntervalKm] = useState('10000');
   const [intervalMonths, setIntervalMonths] = useState('12');
+  const [intervalDays, setIntervalDays] = useState('0');
   const [lastChangeKm, setLastChangeKm] = useState('0');
   const [lastChangeDate, setLastChangeDate] = useState(getTodayIso());
+  const [dueDate, setDueDate] = useState('');
   const [showConfirmDelete, setShowConfirmDelete] = useState(false);
 
   useEffect(() => {
@@ -44,15 +48,19 @@ export const PartConfigModal: React.FC<PartConfigModalProps> = ({
         setCategory(partToEdit.category);
         setIntervalKm(String(partToEdit.interval_km));
         setIntervalMonths(String(partToEdit.interval_months));
+        setIntervalDays(String(partToEdit.interval_days || 0));
         setLastChangeKm(String(partToEdit.last_change_km));
         setLastChangeDate(partToEdit.last_change_date || getTodayIso());
+        setDueDate(partToEdit.due_date || '');
       } else {
         setName('');
         setCategory('motor');
         setIntervalKm('10000');
         setIntervalMonths('12');
+        setIntervalDays('0');
         setLastChangeKm(String(currentVehicleKm));
         setLastChangeDate(getTodayIso());
+        setDueDate('');
       }
     }
   }, [isOpen, partToEdit, currentVehicleKm]);
@@ -65,9 +73,10 @@ export const PartConfigModal: React.FC<PartConfigModalProps> = ({
     e.preventDefault();
     if (!name.trim()) return;
 
-    const kmInt = parseInt(intervalKm, 10) || 0;
-    const monthsInt = parseInt(intervalMonths, 10) || 0;
-    const lastKmInt = parseInt(lastChangeKm, 10) || 0;
+    const kmInt = Math.max(0, parseInt(intervalKm, 10) || 0);
+    const monthsInt = Math.max(0, parseInt(intervalMonths, 10) || 0);
+    const daysInt = Math.max(0, parseInt(intervalDays, 10) || 0);
+    const lastKmInt = Math.max(0, parseInt(lastChangeKm, 10) || 0);
     const dateStr = lastChangeDate || getTodayIso();
 
     onSave({
@@ -75,8 +84,10 @@ export const PartConfigModal: React.FC<PartConfigModalProps> = ({
       category,
       interval_km: kmInt,
       interval_months: monthsInt,
+      interval_days: daysInt,
       last_change_km: lastKmInt,
       last_change_date: dateStr,
+      due_date: dueDate.trim(),
       partId: partToEdit?.id,
     });
     onClose();
@@ -104,12 +115,19 @@ export const PartConfigModal: React.FC<PartConfigModalProps> = ({
     { label: '1 ano (12m)', val: 12 },
     { label: '2 anos (24m)', val: 24 },
     { label: '3 anos (36m)', val: 36 },
-    { label: '4 anos (48m)', val: 48 },
-    { label: 'Sem limite tempo', val: 0 },
+    { label: 'Sem meses', val: 0 },
   ];
 
-  const kmVal = parseInt(intervalKm, 10) || 0;
-  const monthVal = parseInt(intervalMonths, 10) || 0;
+  const quickDayPresets = [
+    { label: '15 dias', val: 15 },
+    { label: '30 dias', val: 30 },
+    { label: '90 dias', val: 90 },
+    { label: 'Sem dias', val: 0 },
+  ];
+
+  const kmVal = Math.max(0, parseInt(intervalKm, 10) || 0);
+  const monthVal = Math.max(0, parseInt(intervalMonths, 10) || 0);
+  const dayVal = Math.max(0, parseInt(intervalDays, 10) || 0);
 
   return (
     <div
@@ -122,7 +140,7 @@ export const PartConfigModal: React.FC<PartConfigModalProps> = ({
         {/* Header */}
         <div className="flex items-center justify-between space-x-3 pb-3 border-b cockpit-divider">
           <div className="flex items-center space-x-3 min-w-0">
-            <div className="w-12 h-12 rounded-2xl bg-accent/15 border border-accent/30 text-[var(--accent-text)] flex items-center justify-center shrink-0">
+            <div className="w-12 h-12 rounded-2xl bg-[var(--accent-muted)] border border-[var(--accent-border)] text-[var(--accent-text)] flex items-center justify-center shrink-0">
               <Wrench size={24} />
             </div>
             <div className="min-w-0">
@@ -130,7 +148,7 @@ export const PartConfigModal: React.FC<PartConfigModalProps> = ({
                 {isEditing ? `Configurar: ${partToEdit?.name}` : 'Nova Peça de Reposição'}
               </h3>
               <p className="text-sm cockpit-text-muted">
-                Defina o intervalo em km e tempo para avisar o desgaste
+                Defina os critérios por quilometragem, tempo ou data fixa
               </p>
             </div>
           </div>
@@ -216,7 +234,7 @@ export const PartConfigModal: React.FC<PartConfigModalProps> = ({
                   onClick={() => setIntervalKm(String(p.val))}
                   className={`min-h-[48px] px-3.5 py-2 rounded-xl text-[14px] font-bold border transition-all ${
                     kmVal === p.val
-                      ? 'bg-accent/20 border-[var(--accent)] text-[var(--accent-text)]'
+                      ? 'bg-[var(--accent-muted)] border-[var(--accent)] text-[var(--accent-text)]'
                       : 'cockpit-btn-secondary'
                   }`}
                 >
@@ -226,39 +244,82 @@ export const PartConfigModal: React.FC<PartConfigModalProps> = ({
             </div>
           </div>
 
-          {/* 2. Intervalo por Tempo (Meses) */}
+          {/* 2. Intervalo por Tempo (Meses / Dias) */}
           <div className="cockpit-subcard p-4 rounded-2xl flex flex-col space-y-3">
             <div className="flex items-center justify-between space-x-2">
               <label className="text-[14px] font-bold cockpit-text-primary flex items-center space-x-2">
-                <Calendar size={18} className="text-cyan-500" />
-                <span>Intervalo por Tempo (Meses)</span>
+                <Calendar size={18} className="cockpit-droplet-icon" />
+                <span>Intervalo por Tempo (Meses e Dias)</span>
               </label>
               <span className="text-[14px] cockpit-text-secondary font-mono-numbers font-bold">
-                {monthVal > 0
-                  ? `${monthVal} meses ${monthVal >= 12 ? `(${Math.round((monthVal / 12) * 10) / 10} anos)` : ''}`
+                {monthVal > 0 || dayVal > 0
+                  ? [
+                      monthVal > 0 ? `${monthVal}m` : '',
+                      dayVal > 0 ? `${dayVal}d` : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')
                   : 'Desativado'}
               </span>
             </div>
 
-            <input
-              type="number"
-              min="0"
-              step="1"
-              placeholder="Ex: 6 para 6 meses, 12 para 1 ano, 24 para 2 anos..."
-              value={intervalMonths}
-              onChange={(e) => setIntervalMonths(e.target.value)}
-              className="cockpit-input w-full h-14 px-4 rounded-xl focus:border-[var(--accent)] focus:outline-none text-xl font-mono-numbers font-bold"
-            />
+            <div className="flex flex-col sm:flex-row space-y-2.5 sm:space-y-0 sm:space-x-3">
+              <div className="flex-1 min-w-0">
+                <label className="block text-[13px] font-semibold cockpit-text-secondary mb-1">
+                  Meses
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="1"
+                  placeholder="Ex: 6, 12, 24"
+                  value={intervalMonths}
+                  onChange={(e) => setIntervalMonths(e.target.value)}
+                  className="cockpit-input w-full h-14 px-4 rounded-xl focus:border-[var(--accent)] focus:outline-none text-xl font-mono-numbers font-bold"
+                />
+              </div>
+              <div className="flex-1 min-w-0">
+                <label className="block text-[13px] font-semibold cockpit-text-secondary mb-1">
+                  Dias (opcional, ex.: 15 ou 30)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="1"
+                  placeholder="Ex: 0, 15, 30"
+                  value={intervalDays}
+                  onChange={(e) => setIntervalDays(e.target.value)}
+                  className="cockpit-input w-full h-14 px-4 rounded-xl focus:border-[var(--accent)] focus:outline-none text-xl font-mono-numbers font-bold"
+                />
+              </div>
+            </div>
 
             <div className="flex flex-wrap cockpit-wrap-2 pt-1">
               {quickMonthPresets.map((p) => (
                 <button
-                  key={p.val}
+                  key={`m-${p.val}`}
                   type="button"
                   onClick={() => setIntervalMonths(String(p.val))}
-                  className={`min-h-[48px] px-3.5 py-2 rounded-xl text-[14px] font-bold border transition-all ${
+                  className={`min-h-[46px] px-3 py-1.5 rounded-xl text-[13px] font-bold border transition-all ${
                     monthVal === p.val
-                      ? 'bg-cyan-500/20 border-cyan-500 text-cyan-500'
+                      ? 'bg-[var(--accent-muted)] border-[var(--accent)] text-[var(--accent-text)]'
+                      : 'cockpit-btn-secondary'
+                  }`}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap cockpit-wrap-2">
+              {quickDayPresets.map((p) => (
+                <button
+                  key={`d-${p.val}`}
+                  type="button"
+                  onClick={() => setIntervalDays(String(p.val))}
+                  className={`min-h-[46px] px-3 py-1.5 rounded-xl text-[13px] font-bold border transition-all ${
+                    dayVal === p.val
+                      ? 'bg-[var(--accent-muted)] border-[var(--accent)] text-[var(--accent-text)]'
                       : 'cockpit-btn-secondary'
                   }`}
                 >
@@ -268,7 +329,62 @@ export const PartConfigModal: React.FC<PartConfigModalProps> = ({
             </div>
           </div>
 
-          {/* 3. Ponto de Partida / Última Troca */}
+          {/* 3. Data Fixa de Vencimento (Opcional) */}
+          <div className="cockpit-subcard p-4 rounded-2xl flex flex-col space-y-3">
+            <div className="flex items-center justify-between space-x-2">
+              <label className="text-[14px] font-bold cockpit-text-primary flex items-center space-x-2">
+                <CalendarClock size={18} className="text-[var(--accent-text)]" />
+                <span>Data Fixa de Vencimento (opcional)</span>
+              </label>
+              <span className="text-[14px] cockpit-text-secondary font-mono-numbers font-bold">
+                {dueDate ? formatDate(dueDate) : 'Sem data fixa'}
+              </span>
+            </div>
+
+            <div className="flex space-x-2">
+              <input
+                type="date"
+                value={dueDate}
+                onChange={(e) => setDueDate(e.target.value)}
+                className="cockpit-input flex-1 min-w-0 h-14 px-3 rounded-xl focus:border-[var(--accent)] focus:outline-none text-[15px] font-mono-numbers font-bold"
+              />
+              {dueDate && (
+                <button
+                  type="button"
+                  onClick={() => setDueDate('')}
+                  className="cockpit-btn-secondary px-4 h-14 rounded-xl text-[14px] font-bold shrink-0"
+                >
+                  Limpar
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap cockpit-wrap-2">
+              <button
+                type="button"
+                onClick={() => setDueDate(addToIsoDate(lastChangeDate || getTodayIso(), 0, 30))}
+                className="cockpit-btn-secondary min-h-[44px] px-3 rounded-xl text-[13px] font-bold"
+              >
+                +30 dias
+              </button>
+              <button
+                type="button"
+                onClick={() => setDueDate(addToIsoDate(lastChangeDate || getTodayIso(), 6, 0))}
+                className="cockpit-btn-secondary min-h-[44px] px-3 rounded-xl text-[13px] font-bold"
+              >
+                +6 meses
+              </button>
+              <button
+                type="button"
+                onClick={() => setDueDate(addToIsoDate(lastChangeDate || getTodayIso(), 12, 0))}
+                className="cockpit-btn-secondary min-h-[44px] px-3 rounded-xl text-[13px] font-bold"
+              >
+                +1 ano
+              </button>
+            </div>
+          </div>
+
+          {/* 4. Ponto de Partida / Última Troca */}
           <div className="cockpit-subcard p-4 rounded-2xl flex flex-col space-y-3">
             <span className="text-[14px] uppercase tracking-wider cockpit-text-secondary font-bold block">
               Calibragem do Ciclo Atual (Última Troca)
@@ -327,9 +443,8 @@ export const PartConfigModal: React.FC<PartConfigModalProps> = ({
             <Info size={20} className="cockpit-status-warn shrink-0 mt-0.5" />
             <div>
               <strong className="cockpit-text-primary block font-bold mb-0.5">Como o aviso funciona:</strong>
-              O cockpit calcula o desgaste pelo MAIOR entre km rodados e tempo decorrido.
-              Ao atingir <strong>80%</strong> do limite (ex: {kmVal > 0 ? `${formatNumber(Math.round(kmVal * 0.8))} km` : ''} {monthVal > 0 ? `ou ~${Math.round(monthVal * 0.8)} meses` : ''}), a peça entra na faixa de alertas em <strong>âmbar</strong>.
-              Ao atingir <strong>100%</strong>, fica em <strong>vermelho</strong> como vencida.
+              O cockpit calcula o desgaste pelo MAIOR entre km rodados, meses/dias decorridos e a data fixa de vencimento (usando data e hora do Android).
+              Ao atingir <strong>80%</strong> do limite, o alerta fica em <strong>âmbar</strong>; ao atingir <strong>100%</strong> ou chegar na data, fica em <strong>vermelho</strong>.
             </div>
           </div>
 

@@ -59,8 +59,10 @@ export const EXPECTED_SCHEMA: ExpectedTableSpec[] = [
         category TEXT NOT NULL DEFAULT 'motor',
         interval_km INTEGER NOT NULL DEFAULT 10000,
         interval_months INTEGER NOT NULL DEFAULT 12,
+        interval_days INTEGER NOT NULL DEFAULT 0,
         last_change_km INTEGER NOT NULL DEFAULT 0,
-        last_change_date TEXT NOT NULL DEFAULT '2025-01-01'
+        last_change_date TEXT NOT NULL DEFAULT '2025-01-01',
+        due_date TEXT NOT NULL DEFAULT ''
       );
     `,
     columns: [
@@ -70,8 +72,10 @@ export const EXPECTED_SCHEMA: ExpectedTableSpec[] = [
       { name: 'category', addColumnSql: "category TEXT NOT NULL DEFAULT 'motor'" },
       { name: 'interval_km', addColumnSql: 'interval_km INTEGER NOT NULL DEFAULT 10000' },
       { name: 'interval_months', addColumnSql: 'interval_months INTEGER NOT NULL DEFAULT 12' },
+      { name: 'interval_days', addColumnSql: 'interval_days INTEGER NOT NULL DEFAULT 0' },
       { name: 'last_change_km', addColumnSql: 'last_change_km INTEGER NOT NULL DEFAULT 0' },
       { name: 'last_change_date', addColumnSql: "last_change_date TEXT NOT NULL DEFAULT '2025-01-01'" },
+      { name: 'due_date', addColumnSql: "due_date TEXT NOT NULL DEFAULT ''" },
     ],
   },
   {
@@ -278,6 +282,26 @@ export const DB_MIGRATIONS: SqliteMigration[] = [
     isEquivalent: (db, existingTables) => {
       const drift = inspectSchemaDrift(db, existingTables);
       return drift.missingTables.length === 0 && drift.missingColumns.length === 0;
+    },
+  },
+  {
+    version: 4,
+    name: '004_parts_date_parameters',
+    sql: (db) => {
+      const cols = getTableColumnNames(db, 'parts');
+      const stmts: string[] = [];
+      if (!cols.has('interval_days')) {
+        stmts.push('ALTER TABLE "parts" ADD COLUMN interval_days INTEGER NOT NULL DEFAULT 0;');
+      }
+      if (!cols.has('due_date')) {
+        stmts.push('ALTER TABLE "parts" ADD COLUMN due_date TEXT NOT NULL DEFAULT \'\';');
+      }
+      return stmts.join('\n');
+    },
+    isEquivalent: (db, existingTables) => {
+      if (!existingTables.has('parts')) return false;
+      const cols = getTableColumnNames(db, 'parts');
+      return cols.has('interval_days') && cols.has('due_date');
     },
   },
 ];

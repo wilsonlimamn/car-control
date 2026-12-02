@@ -12,6 +12,7 @@ import {
   setCachedSqlEngine,
 } from '../utils/diagnostics';
 import { readAutoBackupBytes, savePreMigrationBackup } from './backupManager';
+import { getTodayIso } from '../utils/calculations';
 import {
   idbDelete,
   idbGet,
@@ -603,7 +604,7 @@ export class SqlJsStore implements DataStore {
         : Math.round(tank * 0.7);
 
     let newId = 1;
-    const todayStr = new Date().toISOString().split('T')[0];
+    const todayStr = getTodayIso();
 
     db.run('BEGIN TRANSACTION');
     try {
@@ -657,8 +658,36 @@ export class SqlJsStore implements DataStore {
     this.schedulePersist();
   }
 
-  public async updateVehicleKm(vehicleId: number, newKm: number): Promise<void> {
+  public async updateVehicleKm(
+    vehicleId: number,
+    newKm: number,
+    deductFuel = false
+  ): Promise<void> {
     const db = this.getDb();
+    if (deductFuel) {
+      const rows = this.queryRows<{ current_km: number; fuel_level: number; avg_consumption: number }>(
+        db,
+        'SELECT current_km, fuel_level, avg_consumption FROM vehicles WHERE id = ? LIMIT 1',
+        [vehicleId]
+      );
+      const row = rows[0];
+      const deltaKm = row ? Math.max(0, newKm - (row.current_km ?? 0)) : 0;
+      const avgConsumption = row?.avg_consumption ?? 0;
+      if (row && deltaKm > 0 && avgConsumption > 0) {
+        const consumedLiters = deltaKm / avgConsumption;
+        const nextFuelLevel = Math.max(
+          0,
+          Math.round((Math.max(0, row.fuel_level ?? 0) - consumedLiters) * 10000) / 10000
+        );
+        db.run('UPDATE vehicles SET current_km = ?, fuel_level = ? WHERE id = ?', [
+          newKm,
+          nextFuelLevel,
+          vehicleId,
+        ]);
+        this.schedulePersist();
+        return;
+      }
+    }
     db.run('UPDATE vehicles SET current_km = ? WHERE id = ?', [newKm, vehicleId]);
     this.schedulePersist();
   }
@@ -669,21 +698,34 @@ export class SqlJsStore implements DataStore {
     updatedAtIso: string
   ): Promise<number> {
     const db = this.getDb();
-    const rows = this.queryRows<{ current_km: number }>(
+    const rows = this.queryRows<{ current_km: number; fuel_level: number; avg_consumption: number }>(
       db,
-      'SELECT current_km FROM vehicles WHERE id = ? LIMIT 1',
+      'SELECT current_km, fuel_level, avg_consumption FROM vehicles WHERE id = ? LIMIT 1',
       [vehicleId]
     );
-    const currentKm = rows[0]?.current_km ?? 0;
+    const row = rows[0];
+    const currentKm = row?.current_km ?? 0;
     const safeAdd = Math.max(0, Math.round(kmToAdd));
     if (safeAdd <= 0) {
       return currentKm;
     }
 
     const nextKm = Math.max(currentKm, currentKm + safeAdd);
+    const currentFuel = Math.max(0, row?.fuel_level ?? 0);
+    const avgConsumption = row?.avg_consumption ?? 0;
+    const consumedLiters = avgConsumption > 0 ? safeAdd / avgConsumption : 0;
+    const nextFuelLevel = Math.max(
+      0,
+      Math.round((currentFuel - consumedLiters) * 10000) / 10000
+    );
+
     db.run('BEGIN TRANSACTION');
     try {
-      db.run('UPDATE vehicles SET current_km = ? WHERE id = ?', [nextKm, vehicleId]);
+      db.run('UPDATE vehicles SET current_km = ?, fuel_level = ? WHERE id = ?', [
+        nextKm,
+        nextFuelLevel,
+        vehicleId,
+      ]);
       db.run("INSERT OR REPLACE INTO settings (key, value) VALUES ('gpsLastKmAt', ?)", [updatedAtIso]);
       db.run("INSERT OR REPLACE INTO settings (key, value) VALUES ('gpsLastKmVehicleId', ?)", [
         String(vehicleId),
@@ -720,23 +762,67 @@ export class SqlJsStore implements DataStore {
 
   public async getParts(vehicleId: number): Promise<Part[]> {
     if (!this.dbInstance) return [];
-    return this.queryRows<Part>(
+    const rows = this.queryRows<Partial<Part> & Pick<Part, 'id' | 'vehicle_id' | 'name' | 'category' | 'interval_km' | 'interval_months' | 'last_change_km' | 'last_change_date'>>(
       this.dbInstance,
       'SELECT * FROM parts WHERE vehicle_id = ? ORDER BY id ASC',
       [vehicleId]
     );
+    return rows.map((r) => ({
+      ...r,
+      interval_days: typeof r.interval_days === 'number' ? r.interval_days : 0,
+      due_date: typeof r.due_date === 'string' ? r.due_date : '',
+    }));
+  }
+
+  private computeNextDueDateOnRenew(part: Part, currentDate: string): string {
+    if (!part.due_date || !/^\d{4}-\d{2}-\d{2}$/.test(part.due_date)) {
+      return '';
+    }
+    const baseParts = currentDate.split('-').map((n) => parseInt(n, 10));
+    if (baseParts.length !== 3 || baseParts.some((n) => isNaN(n))) {
+      return '';
+    }
+    const base = new Date(baseParts[0], baseParts[1] - 1, baseParts[2]);
+    const months = Math.max(0, part.interval_months || 0);
+    const days = Math.max(0, part.interval_days || 0);
+
+    if (months > 0 || days > 0) {
+      const next = new Date(base.getFullYear(), base.getMonth() + months, base.getDate() + days);
+      return `${next.getFullYear()}-${String(next.getMonth() + 1).padStart(2, '0')}-${String(next.getDate()).padStart(2, '0')}`;
+    }
+
+    // Peça com data fixa sem intervalo configurado: avança pelo mesmo intervalo anterior em dias
+    const prevStart = part.last_change_date?.split('-').map((n) => parseInt(n, 10));
+    const prevDue = part.due_date.split('-').map((n) => parseInt(n, 10));
+    if (
+      prevStart?.length === 3 &&
+      prevDue?.length === 3 &&
+      !prevStart.some((n) => isNaN(n)) &&
+      !prevDue.some((n) => isNaN(n))
+    ) {
+      const d1 = new Date(prevStart[0], prevStart[1] - 1, prevStart[2]);
+      const d2 = new Date(prevDue[0], prevDue[1] - 1, prevDue[2]);
+      const spanDays = Math.round((d2.getTime() - d1.getTime()) / (1000 * 60 * 60 * 24));
+      if (spanDays > 0) {
+        const next = new Date(base.getFullYear(), base.getMonth(), base.getDate() + spanDays);
+        return `${next.getFullYear()}-${String(next.getMonth() + 1).padStart(2, '0')}-${String(next.getDate()).padStart(2, '0')}`;
+      }
+    }
+    return '';
   }
 
   public async renewPart(partId: number, currentKm: number, currentDate: string): Promise<void> {
     const db = this.getDb();
     const part = this.queryRows<Part>(db, 'SELECT * FROM parts WHERE id = ? LIMIT 1', [partId])[0];
     if (!part) return;
+    const nextDueDate = this.computeNextDueDateOnRenew(part, currentDate);
 
     db.run('BEGIN TRANSACTION');
     try {
-      db.run('UPDATE parts SET last_change_km = ?, last_change_date = ? WHERE id = ?', [
+      db.run('UPDATE parts SET last_change_km = ?, last_change_date = ?, due_date = ? WHERE id = ?', [
         currentKm,
         currentDate,
+        nextDueDate,
         partId,
       ]);
       db.run(
@@ -759,14 +845,26 @@ export class SqlJsStore implements DataStore {
     interval_km: number,
     interval_months: number,
     last_change_km: number,
-    last_change_date: string
+    last_change_date: string,
+    interval_days = 0,
+    due_date = ''
   ): Promise<void> {
     const db = this.getDb();
     db.run(
       `UPDATE parts
-       SET name = ?, category = ?, interval_km = ?, interval_months = ?, last_change_km = ?, last_change_date = ?
+       SET name = ?, category = ?, interval_km = ?, interval_months = ?, interval_days = ?, last_change_km = ?, last_change_date = ?, due_date = ?
        WHERE id = ?`,
-      [name, category, interval_km, interval_months, last_change_km, last_change_date, partId]
+      [
+        name,
+        category,
+        interval_km,
+        interval_months,
+        Math.max(0, interval_days || 0),
+        last_change_km,
+        last_change_date,
+        due_date || '',
+        partId,
+      ]
     );
     this.schedulePersist();
   }
@@ -778,13 +876,25 @@ export class SqlJsStore implements DataStore {
     interval_km: number,
     interval_months: number,
     last_change_km: number,
-    last_change_date: string
+    last_change_date: string,
+    interval_days = 0,
+    due_date = ''
   ): Promise<void> {
     const db = this.getDb();
     db.run(
-      `INSERT INTO parts (vehicle_id, name, category, interval_km, interval_months, last_change_km, last_change_date)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [vehicleId, name, category, interval_km, interval_months, last_change_km, last_change_date]
+      `INSERT INTO parts (vehicle_id, name, category, interval_km, interval_months, interval_days, last_change_km, last_change_date, due_date)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        vehicleId,
+        name,
+        category,
+        interval_km,
+        interval_months,
+        Math.max(0, interval_days || 0),
+        last_change_km,
+        last_change_date,
+        due_date || '',
+      ]
     );
     this.schedulePersist();
   }

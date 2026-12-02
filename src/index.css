@@ -122,20 +122,20 @@
 
     --text-primary: #0f172a;
     --text-secondary: #334155;
-    --text-muted: #475569;
+    --text-muted: #3b495e;
     --card-bg: rgba(255, 255, 255, 0.94);
-    --card-border: rgba(15, 23, 42, 0.12);
+    --card-border: rgba(15, 23, 42, 0.18);
     --card-shadow: 0 8px 24px 0 rgba(15, 23, 42, 0.08);
     --subcard-bg: #f1f5f9;
     --display-bg: #f8fafc;
     --nav-bg: rgba(248, 250, 252, 0.98);
     --modal-bg: #ffffff;
     --input-bg: #f1f5f9;
-    --btn-sec-bg: #e2e8f0;
-    --btn-sec-hover: #cbd5e1;
-    --border-main: rgba(15, 23, 42, 0.16);
-    --border-subtle: rgba(15, 23, 42, 0.1);
-    --ring-track: rgba(15, 23, 42, 0.12);
+    --btn-sec-bg: #dce5f2;
+    --btn-sec-hover: #cbd7e8;
+    --border-main: rgba(15, 23, 42, 0.22);
+    --border-subtle: rgba(15, 23, 42, 0.14);
+    --ring-track: rgba(15, 23, 42, 0.14);
     --status-ok-text: #047857;
     --status-warn-text: #b45309;
     --status-exp-text: #b91c1c;
@@ -449,6 +449,48 @@
 
 .cockpit-status-exp {
   color: var(--status-exp-text);
+}
+
+.cockpit-gps-badge-off {
+  background: var(--subcard-bg);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+}
+
+.cockpit-gps-badge-active {
+  background: rgba(16, 185, 129, 0.18);
+  border: 1px solid rgba(16, 185, 129, 0.5);
+  color: #34d399;
+}
+[data-bg-style="white"] .cockpit-gps-badge-active {
+  background: #d1fae5;
+  border-color: #059669;
+  color: #065f46;
+}
+
+.cockpit-gps-badge-warn {
+  background: rgba(245, 158, 11, 0.18);
+  border: 1px solid rgba(245, 158, 11, 0.5);
+  color: #fcd34d;
+}
+[data-bg-style="white"] .cockpit-gps-badge-warn {
+  background: #fef3c7;
+  border-color: #d97706;
+  color: #92400e;
+}
+
+.cockpit-droplet-icon {
+  color: #22d3ee;
+}
+[data-bg-style="white"] .cockpit-droplet-icon {
+  color: #0369a1;
+}
+
+.cockpit-tank-tick {
+  background: rgba(255, 255, 255, 0.35);
+}
+[data-bg-style="white"] .cockpit-tank-tick {
+  background: rgba(15, 23, 42, 0.25);
 }
 
 /* Alert Banners adapting cleanly between Dark and White Day mode */
