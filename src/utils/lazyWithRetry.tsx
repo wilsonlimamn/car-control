@@ -11,8 +11,8 @@ export function lazyWithRetry<T extends ComponentType<any>>(
   factory: () => Promise<{ default: T }>,
   chunkLabel: string,
   maxRetries = 3
-): React.LazyExoticComponent<T> {
-  return lazy(async () => {
+): React.ComponentType<React.ComponentProps<T>> {
+  const loadWithRetries = async () => {
     let lastError: unknown = null;
 
     for (let attempt = 1; attempt <= maxRetries; attempt += 1) {
@@ -34,8 +34,18 @@ export function lazyWithRetry<T extends ComponentType<any>>(
       }
     }
 
+    // Reset LazyComp so clicking "Tentar novamente" runs a fresh dynamic import()
+    LazyComp = lazy(loadWithRetries);
     throw lastError instanceof Error ? lastError : new Error(`Falha ao carregar ${chunkLabel}`);
-  });
+  };
+
+  let LazyComp = lazy(loadWithRetries);
+
+  const RetryableLazy: React.FC<React.ComponentProps<T>> = (props) => {
+    return <LazyComp {...props} />;
+  };
+  RetryableLazy.displayName = `LazyWithRetry(${chunkLabel})`;
+  return RetryableLazy;
 }
 
 interface ChunkBoundaryProps {
@@ -74,6 +84,14 @@ export class ChunkErrorBoundary extends React.Component<ChunkBoundaryProps, Chun
   }
 
   private handleRetry = (): void => {
+    const isChunkFetchErr =
+      /dynamically imported module|ChunkLoadError|Loading chunk|Failed to fetch/i.test(
+        this.state.errorMessage
+      );
+    if (isChunkFetchErr && this.state.retryKey >= 1 && typeof window !== 'undefined') {
+      window.location.reload();
+      return;
+    }
     this.setState((prev) => ({
       hasError: false,
       errorMessage: '',
@@ -101,8 +119,8 @@ export class ChunkErrorBoundary extends React.Component<ChunkBoundaryProps, Chun
           <div className="text-lg sm:text-xl font-black uppercase cockpit-text-primary">
             {this.props.fallbackLabel || 'Não foi possível abrir esta tela agora'}
           </div>
-          <p className="text-sm font-semibold cockpit-text-secondary break-words max-w-md">
-            O dispositivo demorou para carregar este módulo. Toque abaixo para tentar novamente sem reiniciar o app.
+          <p className="text-[14px] font-semibold cockpit-text-secondary break-words max-w-md">
+            O dispositivo demorou para carregar este módulo. Toque abaixo para tentar novamente.
           </p>
           <div className="flex flex-wrap items-center justify-center cockpit-wrap-2">
             <button

@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
 import { Check, Filter, Calendar, Gauge, Plus, SlidersHorizontal, Clock } from 'lucide-react';
 import { CategoryType, PartWithStats } from '../types';
-import { formatDate, formatNumber } from '../utils/calculations';
+import { formatNumber, formatShortDate } from '../utils/calculations';
 import type { ClockSnapshot } from '../utils/clockSync';
+import { ExpandableText } from '../components/ExpandableText';
 
 interface PartsViewProps {
   parts: PartWithStats[];
@@ -75,18 +76,21 @@ export const PartsView: React.FC<PartsViewProps> = ({
       {/* Top Header and Add Button */}
       <div className="flex flex-col space-y-4">
         <div className="flex flex-wrap items-center justify-between cockpit-wrap-4">
-          <div>
-            <h2 className="text-3xl sm:text-4xl font-black cockpit-text-primary tracking-tight uppercase">
+          <div className="min-w-0">
+            <h2 className="text-2xl sm:text-4xl font-black cockpit-text-primary tracking-tight uppercase">
               Peças & Manutenção
             </h2>
             {clockSnapshot && (
-              <div className="flex items-center space-x-2 mt-1 text-sm font-bold cockpit-text-secondary">
-                <Clock size={16} className={clockSnapshot.isSystemClockReset ? 'cockpit-status-warn' : 'text-[var(--accent-text)]'} />
+              <div className="flex flex-wrap items-center cockpit-wrap-2 mt-1 text-[14px] font-bold cockpit-text-secondary">
+                <Clock
+                  size={16}
+                  className={clockSnapshot.isSystemClockReset ? 'cockpit-status-warn shrink-0' : 'text-[var(--accent-text)] shrink-0'}
+                />
                 <span className="font-mono-numbers">
-                  {clockSnapshot.dateText} · {clockSnapshot.timeText}
+                  {clockSnapshot.todayIso ? formatShortDate(clockSnapshot.todayIso) : clockSnapshot.dateText} · {clockSnapshot.timeText}
                 </span>
                 {clockSnapshot.isSystemClockReset && (
-                  <span className="cockpit-gps-badge-warn px-2 py-0.5 rounded-lg text-xs font-black">
+                  <span className="cockpit-gps-badge-warn px-2 py-0.5 rounded-lg text-[14px] font-black">
                     Aguardando sincronização
                   </span>
                 )}
@@ -94,14 +98,14 @@ export const PartsView: React.FC<PartsViewProps> = ({
             )}
           </div>
 
-          <div className="flex items-center space-x-3">
+          <div className="flex items-center shrink-0">
             <button
               type="button"
               onClick={onOpenNewPart}
-              className="min-h-[60px] px-7 rounded-2xl bg-[var(--accent)] hover:brightness-110 active:scale-95 text-[var(--accent-fg)] font-black text-lg shadow-[0_0_24px_rgba(var(--accent-rgb),0.4)] flex items-center justify-center space-x-2.5 transition-all"
+              className="min-h-[56px] px-6 rounded-2xl bg-[var(--accent)] hover:brightness-110 active:scale-95 text-[var(--accent-fg)] font-black text-base sm:text-lg shadow-[0_0_24px_rgba(var(--accent-rgb),0.4)] flex items-center justify-center space-x-2 transition-all"
             >
-              <Plus size={24} strokeWidth={3} />
-              <span>+ Nova Peça</span>
+              <Plus size={22} strokeWidth={3} />
+              <span>Nova Peça</span>
             </button>
           </div>
         </div>
@@ -115,7 +119,7 @@ export const PartsView: React.FC<PartsViewProps> = ({
                 key={f.id}
                 type="button"
                 onClick={() => setSelectedFilter(f.id)}
-                className={`min-h-[58px] px-6 sm:px-7 rounded-2xl font-black text-lg transition-all active:scale-95 flex items-center justify-center space-x-2 border-2 ${
+                className={`min-h-[54px] px-5 sm:px-6 rounded-2xl font-black text-base sm:text-lg transition-all active:scale-95 flex items-center justify-center space-x-2 border-2 ${
                   isSelected
                     ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent-border)] shadow-[0_0_24px_rgba(var(--accent-rgb),0.4)]'
                     : 'cockpit-btn-secondary'
@@ -143,33 +147,46 @@ export const PartsView: React.FC<PartsViewProps> = ({
             return (
               <div
                 key={part.id}
-                className="cockpit-card rounded-3xl p-6 sm:p-7 flex flex-col md:flex-row md:items-center justify-between space-y-6 md:space-y-0 md:space-x-6 transition-all"
+                className="cockpit-card rounded-3xl p-5 sm:p-6 flex flex-col md:flex-row md:items-center justify-between space-y-5 md:space-y-0 md:space-x-5 transition-all overflow-hidden min-w-0"
               >
                 {/* Bloco de Informações da Peça */}
-                <div className="flex-1 flex flex-col space-y-4">
-                  <div className="flex flex-wrap items-center justify-between cockpit-wrap-3">
-                    <div className="flex items-center space-x-3">
-                      <h3 className="text-2xl sm:text-3xl font-black cockpit-text-primary tracking-tight">
-                        {part.name}
-                      </h3>
-                      <span className="cockpit-subcard text-[14px] uppercase tracking-wider cockpit-text-secondary font-black px-3 py-1 rounded-xl">
+                <div className="flex-1 min-w-0 flex flex-col space-y-3.5">
+                  <div className="flex items-center justify-between space-x-3 min-w-0">
+                    <div className="flex items-center space-x-2.5 min-w-0 flex-1">
+                      <ExpandableText
+                        as="h3"
+                        lines={1}
+                        text={part.name}
+                        className="text-xl sm:text-2xl font-black cockpit-text-primary tracking-tight flex-1 min-w-0"
+                      />
+                      <span className="cockpit-subcard text-[14px] uppercase tracking-wider cockpit-text-secondary font-black px-2.5 py-1 rounded-xl shrink-0">
                         {part.category}
                       </span>
                     </div>
 
                     <div
-                      className={`h-11 px-4 rounded-xl border-2 flex items-center space-x-2 font-black text-sm uppercase tracking-wider ${badge.bg} ${badge.text} ${badge.border}`}
+                      className={`min-h-[40px] px-3 py-1 rounded-xl border-2 flex items-center space-x-2 font-black text-[14px] uppercase tracking-wider shrink-0 ${badge.bg} ${badge.text} ${badge.border}`}
                     >
-                      <div className={`w-2.5 h-2.5 rounded-full ${part.status === 'expired' ? 'bg-red-500 animate-pulse' : part.status === 'warning' ? 'bg-amber-500' : 'bg-emerald-500'}`} />
-                      <span>{badge.label}</span>
+                      <div
+                        className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                          part.status === 'expired'
+                            ? 'bg-red-500 animate-pulse'
+                            : part.status === 'warning'
+                            ? 'bg-amber-500'
+                            : 'bg-emerald-500'
+                        }`}
+                      />
+                      <span className="whitespace-nowrap">{badge.label}</span>
                     </div>
                   </div>
 
                   {/* Barra de Desgaste */}
-                  <div className="flex flex-col space-y-2">
-                    <div className="flex justify-between items-baseline">
-                      <span className="font-bold cockpit-text-secondary text-base">Desgaste Calculado</span>
-                      <span className={`font-mono-numbers font-black text-2xl sm:text-3xl ${badge.text}`}>
+                  <div className="flex flex-col space-y-1.5 min-w-0">
+                    <div className="flex justify-between items-baseline space-x-2 min-w-0">
+                      <span className="font-bold cockpit-text-secondary text-[15px] sm:text-base truncate">
+                        Desgaste Calculado
+                      </span>
+                      <span className={`font-mono-numbers font-black text-2xl sm:text-3xl shrink-0 ${badge.text}`}>
                         {part.wearPercent}%
                       </span>
                     </div>
@@ -182,34 +199,39 @@ export const PartsView: React.FC<PartsViewProps> = ({
                     </div>
                   </div>
 
-                  {/* Prazo Restante */}
-                  <div className="flex flex-wrap items-center justify-between cockpit-wrap-3 pt-1">
-                    <div className="flex items-baseline space-x-2">
-                      <span className="text-base font-bold cockpit-text-muted">Prazo:</span>
-                      <span className={`text-xl sm:text-2xl font-black ${badge.text}`}>
+                  {/* Prazo Restante & Última Troca (dd/mm/aa) */}
+                  <div className="flex flex-wrap items-center justify-between cockpit-wrap-3 pt-1 min-w-0">
+                    <div className="flex items-baseline space-x-2 min-w-0">
+                      <span className="text-[15px] font-bold cockpit-text-muted shrink-0">Prazo:</span>
+                      <span className={`text-lg sm:text-xl font-black truncate ${badge.text}`}>
                         {part.shortDueText}
                       </span>
                     </div>
 
-                    <div className="text-sm font-semibold cockpit-text-muted flex flex-wrap items-center cockpit-wrap-2">
-                      <span className="flex items-center space-x-1.5">
-                        <Gauge size={16} />
+                    <div className="text-[14px] font-semibold cockpit-text-muted flex flex-wrap items-center cockpit-wrap-2 min-w-0">
+                      <span className="flex items-center space-x-1.5 whitespace-nowrap">
+                        <Calendar size={16} className="shrink-0" />
                         <span>
-                          Última troca: <strong className="cockpit-text-primary font-mono-numbers">{formatNumber(part.last_change_km)} km</strong>
+                          Última troca:{' '}
+                          <strong className="cockpit-text-primary font-mono-numbers">
+                            {formatShortDate(part.last_change_date)}
+                          </strong>
                         </span>
                       </span>
                       <span>·</span>
-                      <span className="flex items-center space-x-1.5">
-                        <Calendar size={16} />
-                        <span>{formatDate(part.last_change_date)}</span>
+                      <span className="flex items-center space-x-1.5 whitespace-nowrap">
+                        <Gauge size={16} className="shrink-0" />
+                        <strong className="cockpit-text-primary font-mono-numbers">
+                          {formatNumber(part.last_change_km)} km
+                        </strong>
                       </span>
                       {part.targetDueDate && (
                         <>
                           <span>·</span>
-                          <span className="cockpit-text-secondary">
+                          <span className="cockpit-text-secondary whitespace-nowrap">
                             {part.due_date ? 'Data fixa:' : 'Previsão:'}{' '}
                             <strong className="cockpit-text-primary font-mono-numbers">
-                              {formatDate(part.targetDueDate)}
+                              {formatShortDate(part.targetDueDate)}
                             </strong>
                           </span>
                         </>
@@ -218,24 +240,25 @@ export const PartsView: React.FC<PartsViewProps> = ({
                   </div>
                 </div>
 
-                {/* Botões Grandes de Ação */}
-                <div className="shrink-0 flex flex-col sm:flex-row items-stretch sm:items-center space-y-3 sm:space-y-0 sm:space-x-3 md:pl-4">
+                {/* Botões Grandes de Ação com largura fixa/estável */}
+                <div className="shrink-0 flex flex-col sm:flex-row items-stretch sm:items-center space-y-2.5 sm:space-y-0 sm:space-x-3 md:pl-2">
                   <button
                     type="button"
                     onClick={() => onOpenConfigPart(part)}
-                    className="cockpit-btn-secondary min-h-[64px] px-6 rounded-2xl active:scale-95 font-black text-base sm:text-lg shadow-sm transition-all flex items-center justify-center space-x-2.5"
+                    className="cockpit-btn-secondary min-h-[58px] min-w-[140px] px-5 rounded-2xl active:scale-95 font-black text-base shadow-sm transition-all flex items-center justify-center space-x-2 shrink-0"
                   >
-                    <SlidersHorizontal size={22} />
+                    <SlidersHorizontal size={20} className="shrink-0" />
                     <span>Configurar</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => onRenewPart(part.id)}
-                    className="cockpit-btn-secondary min-h-[64px] px-7 rounded-2xl active:bg-[var(--accent)] active:text-[var(--accent-fg)] font-black text-base sm:text-lg shadow-sm transition-all flex items-center justify-center space-x-2.5"
+                    aria-label={`Confirmar troca de ${part.name}`}
+                    className="cockpit-btn-secondary min-h-[58px] min-w-[132px] px-5 rounded-2xl active:bg-[var(--accent)] active:text-[var(--accent-fg)] font-black text-base shadow-sm transition-all flex items-center justify-center space-x-2 shrink-0"
                   >
-                    <Check size={24} strokeWidth={3} />
-                    <span>Troquei agora</span>
+                    <Check size={22} strokeWidth={3} className="shrink-0" />
+                    <span>Troquei</span>
                   </button>
                 </div>
               </div>

@@ -463,3 +463,26 @@ export async function requestStoragePersistence(): Promise<{
   }
   return { supported: false, persisted: false };
 }
+
+export async function prepareDatabaseForUpdate(): Promise<{
+  flushed: boolean;
+  backupCreated: boolean;
+}> {
+  if (!activeStore) {
+    return { flushed: false, backupCreated: false };
+  }
+  let flushed = false;
+  let backupCreated = false;
+  try {
+    flushed = await activeStore.retryPersistNow();
+  } catch {
+    flushed = false;
+  }
+  try {
+    const entry = await runImmediateAutoBackup(activeStore);
+    backupCreated = Boolean(entry);
+  } catch {
+    backupCreated = false;
+  }
+  return { flushed, backupCreated };
+}

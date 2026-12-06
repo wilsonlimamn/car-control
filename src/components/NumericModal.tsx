@@ -9,8 +9,6 @@ interface NumericModalProps {
   initialValue: number;
   unit: string;
   allowDecimals?: boolean;
-  quickAddOptions?: number[];
-  maxLimit?: number;
   deductFuelOption?: {
     currentKm: number;
     fuelLevel: number;
@@ -27,8 +25,6 @@ export const NumericModal: React.FC<NumericModalProps> = ({
   initialValue,
   unit,
   allowDecimals = false,
-  quickAddOptions,
-  maxLimit,
   deductFuelOption,
   onConfirm,
   onClose,
@@ -93,14 +89,6 @@ export const NumericModal: React.FC<NumericModalProps> = ({
     setValStr('');
   };
 
-  const handleQuickAdd = (amount: number) => {
-    const currentNum = parseFloat(valStr) || 0;
-    let next = currentNum + amount;
-    if (next < 0) next = 0;
-    if (maxLimit !== undefined && next > maxLimit) next = maxLimit;
-    setValStr(String(allowDecimals ? Math.round(next * 10) / 10 : Math.round(next)));
-  };
-
   const handleConfirm = () => {
     const num = valStr === '' ? 0 : parseFloat(valStr);
     if (!isNaN(num)) {
@@ -137,8 +125,8 @@ export const NumericModal: React.FC<NumericModalProps> = ({
         {/* Coluna Esquerda (Landscape) / Topo (Portrait) */}
         <div className="flex flex-col justify-between space-y-3 min-w-0">
           {/* Header */}
-          <div className="flex items-center justify-between space-x-2 pb-1.5 border-b cockpit-divider">
-            <div className="min-w-0">
+          <div className="flex items-center justify-between space-x-2 pb-1.5 border-b cockpit-divider min-w-0">
+            <div className="min-w-0 flex-1">
               <h3
                 id="numeric-modal-title"
                 className="cockpit-num-title font-black tracking-tight cockpit-text-primary uppercase truncate"
@@ -155,56 +143,21 @@ export const NumericModal: React.FC<NumericModalProps> = ({
               type="button"
               onClick={onClose}
               aria-label="Fechar"
-              className="cockpit-btn-secondary w-14 h-14 shrink-0 rounded-2xl flex items-center justify-center transition-colors focus-visible:outline-3 focus-visible:outline-[var(--accent)]"
+              className="cockpit-btn-secondary w-12 h-12 sm:w-14 sm:h-14 shrink-0 rounded-2xl flex items-center justify-center transition-colors focus-visible:outline-3 focus-visible:outline-[var(--accent)]"
             >
-              <X size={26} />
+              <X size={24} />
             </button>
           </div>
 
           {/* Big Digital Display */}
-          <div className="cockpit-display cockpit-num-display rounded-2xl px-4 flex items-baseline justify-between shadow-inner">
-            <div className="overflow-x-auto whitespace-nowrap font-mono-numbers cockpit-num-display-val font-black text-[var(--accent-text)] tracking-tight leading-none">
+          <div className="cockpit-display cockpit-num-display rounded-2xl px-4 flex items-baseline justify-between shadow-inner min-w-0">
+            <div className="overflow-x-auto whitespace-nowrap font-mono-numbers cockpit-num-display-val font-black text-[var(--accent-text)] tracking-tight leading-none min-w-0">
               {displayNum}
             </div>
             <span className="cockpit-num-display-unit font-black cockpit-text-secondary ml-3 tracking-wide shrink-0">
               {unit}
             </span>
           </div>
-
-          {/* Quick Adjust presets + Clear */}
-          {((quickAddOptions && quickAddOptions.length > 0) || allowDecimals) && (
-            <div className="flex flex-wrap cockpit-wrap-2">
-              {quickAddOptions &&
-                quickAddOptions.map((opt) => (
-                  <button
-                    key={opt}
-                    type="button"
-                    onClick={() => handleQuickAdd(opt)}
-                    className="cockpit-btn-secondary flex-1 min-w-[58px] min-h-[50px] px-2 rounded-xl active:scale-95 text-[14px] font-black transition-all"
-                  >
-                    {opt > 0 ? `+${opt}` : String(opt)}
-                  </button>
-                ))}
-              {maxLimit !== undefined && maxLimit > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setValStr(String(Math.round(maxLimit * 10) / 10))}
-                  className="flex-1 min-w-[64px] min-h-[50px] px-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 active:scale-95 border border-amber-500/50 text-[14px] font-black cockpit-status-warn transition-all"
-                >
-                  Cheio
-                </button>
-              )}
-              {allowDecimals && (
-                <button
-                  type="button"
-                  onClick={handleClear}
-                  className="cockpit-subcard min-w-[68px] min-h-[50px] px-3 rounded-xl active:scale-95 text-[13px] font-black cockpit-text-secondary uppercase transition-all"
-                >
-                  Limpar
-                </button>
-              )}
-            </div>
-          )}
 
           {canDeductFuel && (
             <button
@@ -215,20 +168,20 @@ export const NumericModal: React.FC<NumericModalProps> = ({
                 deductTouchedRef.current = true;
                 setDeductFuel((prev) => !prev);
               }}
-              className={`w-full min-h-[44px] px-3 py-1.5 rounded-xl border flex items-center justify-between space-x-2 text-left transition-all ${
+              className={`w-full min-h-[44px] px-3 py-1.5 rounded-xl border flex items-center justify-between space-x-2 text-left transition-all min-w-0 ${
                 deductFuel
                   ? 'bg-[var(--accent-muted)] border-[var(--accent-border)] cockpit-text-primary'
                   : 'cockpit-subcard cockpit-text-secondary'
               }`}
             >
-              <span className="flex items-center space-x-2 min-w-0 text-[13px] font-bold">
-                <Fuel size={16} className="text-[var(--accent-text)] shrink-0" />
+              <span className="flex items-center space-x-2 min-w-0 flex-1 text-[14px] font-bold">
+                <Fuel size={18} className="text-[var(--accent-text)] shrink-0" />
                 <span className="truncate">
                   Descontar combustível (-{formatDecimal(estimatedConsumedL, 1)} L)
                 </span>
               </span>
               <span
-                className={`px-2 py-0.5 rounded-lg text-[11px] font-black uppercase shrink-0 ${
+                className={`px-2.5 py-0.5 rounded-lg text-[14px] font-black uppercase shrink-0 ${
                   deductFuel
                     ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
                     : 'cockpit-btn-secondary'
@@ -254,7 +207,7 @@ export const NumericModal: React.FC<NumericModalProps> = ({
               className="cockpit-num-action-btn rounded-2xl bg-[var(--accent)] hover:brightness-110 active:scale-98 text-[var(--accent-fg)] font-black text-[16px] sm:text-[18px] shadow-[0_0_24px_rgba(var(--accent-rgb),0.5)] flex items-center justify-center space-x-2 transition-all"
             >
               <Check size={24} strokeWidth={3.5} />
-              <span>Confirmar</span>
+              <span>Salvar</span>
             </button>
           </div>
         </div>

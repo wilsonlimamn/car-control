@@ -51,7 +51,7 @@ import {
   type AutoBackupEntry,
 } from '../db/backupManager';
 import type { PersistenceStatus } from '../db/types';
-import { formatDecimal } from '../utils/calculations';
+import { formatDecimal, formatShortDate } from '../utils/calculations';
 import { copyTextWithFallback } from '../utils/diagnostics';
 import {
   getLowPerfAutoCache,
@@ -63,8 +63,18 @@ import {
 } from '../utils/diagnostics';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { clockSync, type ClockSnapshot } from '../utils/clockSync';
+import { appUpdater, APP_VERSION, type AppUpdateState } from '../utils/appUpdater';
+import { ExpandableText } from '../components/ExpandableText';
 
-const CURRENT_APP_VERSION = (import.meta.env.VITE_APP_VERSION as string | undefined) || '1.0.0';
+function formatLastUpdateCheck(iso: string | null): string {
+  if (!iso) return 'Ainda não verificada';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return 'Ainda não verificada';
+  const dateStr = formatShortDate(iso);
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${dateStr} às ${hh}:${mm}`;
+}
 
 function normalizeRepoPath(raw: string): string {
   return raw
@@ -119,6 +129,7 @@ interface SettingsViewProps {
   activeVehicle: Vehicle;
   gpsSnapshot?: GpsUiSnapshot | null;
   clockSnapshot?: ClockSnapshot;
+  updateState?: AppUpdateState;
   onEnsureGpsTracker?: () => Promise<typeof import('../gps/gpsTracker').gpsTracker | null>;
   onThemeChange: (theme: ThemeType) => void;
   onBgStyleChange: (bg: BgStyleType) => void;
@@ -131,6 +142,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   activeVehicle,
   gpsSnapshot,
   clockSnapshot,
+  updateState: propUpdateState,
   onEnsureGpsTracker,
   onThemeChange,
   onBgStyleChange,
@@ -142,6 +154,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [confirmReset, setConfirmReset] = useState(false);
   const [showIOSGuide, setShowIOSGuide] = useState(false);
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
+
+  // Web / PWA automatic updater state (fallback subscription when prop isn't supplied)
+  const [localUpdateState, setLocalUpdateState] = useState<AppUpdateState>(() => appUpdater.getState());
+  const activeUpdateState = propUpdateState || localUpdateState;
+  const [manualUpdateFeedback, setManualUpdateFeedback] = useState<string | null>(null);
+  const [showGithubApkBox, setShowGithubApkBox] = useState<boolean>(() => isNativeCapacitorPlatform());
 
   // GitHub APK update state
   const [githubRepo, setGithubRepo] = useState<string>('wilsonlimamn/car-control');
@@ -197,6 +215,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   useEffect(() => {
+    const unsubUpdate = propUpdateState
+      ? () => {}
+      : appUpdater.subscribe((st) => setLocalUpdateState(st));
     const unsubPersist = subscribePersistenceStatus((st) => {
       setDbStatus(st);
     });
@@ -208,8 +229,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         if (st.githubRepo) setGithubRepo(st.githubRepo);
       })
       .catch(() => {});
-    return unsubPersist;
-  }, [activeVehicle.id]);
+    return () => {
+      unsubUpdate();
+      unsubPersist();
+    };
+  }, [activeVehicle.id, propUpdateState]);
 
   const checkStorage = async () => {
     if (typeof navigator !== 'undefined' && navigator.storage && navigator.storage.persisted) {
@@ -695,7 +719,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         return;
       }
 
-      if (compareVersions(latestTag, CURRENT_APP_VERSION) > 0) {
+      if (compareVersions(latestTag, APP_VERSION) > 0) {
         setUpdateInfo({
           status: 'available',
           latestVersion: latestTag,
@@ -718,33 +742,147 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
+  const handleCheckAppUpdate = async () => {
+    setManualUpdateFeedback(null);
+    const res = await appUpdater.checkNow(true);
+    if (res.offline) {
+      setManualUpdateFeedback('Sem conexão com a internet no momento. A verificação continua silenciosa em segundo plano.');
+    }
+  };
+
+  const isUpdateReady =
+    activeUpdateState.phase === 'available' || activeUpdateState.swWaiting;
+
   return (
-    <div className="flex flex-col space-y-6 w-full max-w-5xl mx-auto pb-16 animate-in fade-in duration-200">
-      <div>
-        <h2 className="text-3xl sm:text-4xl font-black cockpit-text-primary tracking-tight uppercase">
+    <div className="flex flex-col space-y-6 w-full max-w-5xl mx-auto pb-16 min-w-0 animate-in fade-in duration-200">
+      <div className="min-w-0">
+        <h2 className="cockpit-text-fluid-title font-black cockpit-text-primary tracking-tight uppercase">
           Ajustes do Cockpit
         </h2>
       </div>
 
       {statusMsg && (
         <div
-          className={`p-5 rounded-2xl flex items-center justify-between space-x-4 border-2 ${
+          className={`p-4 sm:p-5 rounded-2xl flex items-center justify-between space-x-3 border-2 min-w-0 overflow-hidden ${
             statusMsg.isError ? 'cockpit-alert-exp' : 'cockpit-alert-ok'
           }`}
         >
-          <div className="flex items-center space-x-3">
-            {statusMsg.isError ? <AlertCircle size={26} /> : <Check size={26} />}
-            <span className="font-black text-lg">{statusMsg.text}</span>
+          <div className="flex items-center space-x-3 min-w-0 flex-1">
+            {statusMsg.isError ? <AlertCircle size={24} className="shrink-0" /> : <Check size={24} className="shrink-0" />}
+            <span className="font-black text-[15px] sm:text-lg min-w-0 break-words">{statusMsg.text}</span>
           </div>
           <button
             type="button"
             onClick={() => setStatusMsg(null)}
-            className="text-sm uppercase font-black opacity-80 hover:opacity-100"
+            className="text-[14px] uppercase font-black opacity-85 hover:opacity-100 shrink-0 px-2 py-1"
           >
             Fechar
           </button>
         </div>
       )}
+
+      {/* SEÇÃO 0: Atualização Automática do App */}
+      <div className="cockpit-card rounded-3xl p-5 sm:p-8 flex flex-col space-y-5 min-w-0 overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between cockpit-wrap-3 min-w-0">
+          <div className="flex items-center space-x-3 min-w-0">
+            <div className="cockpit-subcard w-12 h-12 rounded-2xl flex items-center justify-center text-[var(--accent-text)] shrink-0">
+              <RefreshCw size={24} className={activeUpdateState.checking ? 'animate-spin' : ''} />
+            </div>
+            <div className="min-w-0">
+              <h3 className="text-xl sm:text-2xl font-black cockpit-text-primary tracking-tight uppercase">
+                Atualização do App
+              </h3>
+              <p className="text-[14px] sm:text-base cockpit-text-secondary font-bold mt-0.5 break-words">
+                Versão atual:{' '}
+                <span className="font-mono-numbers cockpit-text-primary">
+                  v{activeUpdateState.currentVersion}
+                </span>{' '}
+                (build {activeUpdateState.currentBuild}) · Última verificação:{' '}
+                <span className="font-mono-numbers cockpit-text-primary">
+                  {formatLastUpdateCheck(activeUpdateState.lastCheckAt)}
+                </span>
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={activeUpdateState.checking || activeUpdateState.phase === 'applying'}
+            onClick={() => void handleCheckAppUpdate()}
+            className="cockpit-btn-secondary min-h-[52px] px-5 rounded-2xl font-black text-[15px] flex items-center justify-center space-x-2 shrink-0 transition-all active:scale-95 disabled:opacity-60"
+          >
+            <RefreshCw size={18} className={activeUpdateState.checking ? 'animate-spin shrink-0' : 'shrink-0'} />
+            <span>{activeUpdateState.checking ? 'Verificando…' : 'Verificar atualização'}</span>
+          </button>
+        </div>
+
+        <button
+          type="button"
+          role="switch"
+          aria-checked={activeUpdateState.autoUpdateEnabled}
+          onClick={() => void appUpdater.setAutoUpdateEnabled(!activeUpdateState.autoUpdateEnabled)}
+          className={`min-h-[68px] p-4 rounded-2xl border-2 text-left flex items-center justify-between space-x-3 transition-all min-w-0 ${
+            activeUpdateState.autoUpdateEnabled
+              ? 'bg-accent/15 border-[var(--accent)]'
+              : 'cockpit-subcard hover:opacity-95'
+          }`}
+        >
+          <div className="min-w-0">
+            <div className="text-[16px] sm:text-lg font-black cockpit-text-primary">
+              Atualizar automaticamente
+            </div>
+            <div className="text-[14px] cockpit-text-secondary font-semibold mt-0.5 leading-snug">
+              Ligada por padrão. Aplica em segundo plano ou após 60s sem edição em andamento, preservando seus dados.
+            </div>
+          </div>
+          <span
+            className={`px-3.5 py-1.5 rounded-xl text-[14px] font-black shrink-0 ${
+              activeUpdateState.autoUpdateEnabled
+                ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                : 'bg-black/25 cockpit-text-secondary'
+            }`}
+          >
+            {activeUpdateState.autoUpdateEnabled ? 'LIGADO' : 'DESLIGADO'}
+          </span>
+        </button>
+
+        {isUpdateReady && (
+          <div className="cockpit-alert-info p-4 rounded-2xl flex flex-wrap items-center justify-between cockpit-wrap-3 min-w-0">
+            <div className="min-w-0 flex-1">
+              <div className="text-[15px] sm:text-base font-black">
+                Nova atualização disponível (versão {activeUpdateState.availableVersion || activeUpdateState.currentVersion})
+              </div>
+              {activeUpdateState.availableNotes && (
+                <ExpandableText
+                  text={activeUpdateState.availableNotes}
+                  lines={2}
+                  className="text-[14px] font-bold opacity-95 mt-0.5"
+                />
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => void appUpdater.applyUpdateNow()}
+              className="min-h-[48px] px-5 rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] font-black text-[15px] shrink-0 transition-all active:scale-95"
+            >
+              Atualizar agora
+            </button>
+          </div>
+        )}
+
+        {!isUpdateReady && activeUpdateState.upToDateJustChecked && (
+          <div className="cockpit-alert-ok p-4 rounded-2xl flex items-center space-x-2.5 text-[15px] font-black">
+            <Check size={20} strokeWidth={3} className="shrink-0" />
+            <span>Você já está na versão mais recente (v{activeUpdateState.currentVersion}).</span>
+          </div>
+        )}
+
+        {manualUpdateFeedback && (
+          <div className="cockpit-subcard p-4 rounded-2xl text-[14px] cockpit-text-secondary font-bold">
+            {manualUpdateFeedback}
+          </div>
+        )}
+      </div>
 
       {/* SEÇÃO 1: Os 6 Temas em amostras grandes (80px) */}
       <div className="cockpit-card rounded-3xl p-6 sm:p-8 flex flex-col space-y-5">
@@ -871,9 +1009,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     : 'cockpit-subcard hover:opacity-95'
                 }`}
               >
-                <div>
+                <div className="min-w-0">
                   <div className="text-lg font-black cockpit-text-primary">{opt.label}</div>
-                  <div className="text-xs sm:text-sm cockpit-text-secondary font-semibold mt-0.5">
+                  <div className="text-[14px] cockpit-text-secondary font-semibold mt-0.5">
                     {opt.desc}
                   </div>
                 </div>
@@ -889,17 +1027,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </div>
 
       {/* SEÇÃO 2.8: Odômetro Automático via GPS */}
-      <div className="cockpit-card rounded-3xl p-6 sm:p-8 flex flex-col space-y-5">
-        <div className="flex flex-wrap items-center justify-between cockpit-wrap-3">
-          <div className="flex items-center space-x-3">
-            <div className="cockpit-subcard w-12 h-12 rounded-2xl flex items-center justify-center text-[var(--accent-text)]">
+      <div className="cockpit-card rounded-3xl p-6 sm:p-8 flex flex-col space-y-5 min-w-0 overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between cockpit-wrap-3 min-w-0">
+          <div className="flex items-center space-x-3 min-w-0">
+            <div className="cockpit-subcard w-12 h-12 rounded-2xl flex items-center justify-center text-[var(--accent-text)] shrink-0">
               <MapPin size={26} />
             </div>
-            <div>
-              <h3 className="text-2xl font-black cockpit-text-primary tracking-tight uppercase">
+            <div className="min-w-0">
+              <h3 className="text-xl sm:text-2xl font-black cockpit-text-primary tracking-tight uppercase">
                 Odômetro Automático via GPS
               </h3>
-              <p className="text-sm sm:text-base cockpit-text-secondary font-bold mt-0.5">
+              <p className="text-[14px] sm:text-base cockpit-text-secondary font-bold mt-0.5">
                 Desligado por padrão. Soma km automaticamente em segundo plano leve enquanto o app está aberto.
               </p>
             </div>
@@ -915,7 +1053,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               ? 'cockpit-alert-ok'
               : 'cockpit-alert-warn';
             return (
-              <span className={`px-4 py-2 rounded-2xl text-sm font-black ${statusCls}`}>
+              <span className={`px-4 py-2 rounded-2xl text-[14px] font-black shrink-0 ${statusCls}`}>
                 {statusText}
               </span>
             );
@@ -928,22 +1066,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             type="button"
             disabled={gpsBusy}
             onClick={handleToggleGpsEnabled}
-            className={`min-h-[72px] p-4 rounded-2xl border-2 text-left flex items-center justify-between space-x-3 transition-all disabled:opacity-60 ${
+            className={`min-h-[72px] p-4 rounded-2xl border-2 text-left flex items-center justify-between space-x-3 transition-all disabled:opacity-60 min-w-0 ${
               gpsSnapshot?.enabled
                 ? 'bg-accent/15 border-[var(--accent)]'
                 : 'cockpit-subcard hover:opacity-95'
             }`}
           >
-            <div>
+            <div className="min-w-0">
               <div className="text-lg font-black cockpit-text-primary">Contar km por GPS</div>
-              <div className="text-xs sm:text-sm cockpit-text-secondary font-semibold mt-0.5">
+              <div className="text-[14px] cockpit-text-secondary font-semibold mt-0.5">
                 {gpsSnapshot?.enabled
                   ? 'Ativo: inicia viagem acima de 10 km/h e encerra após 5 min parado'
                   : 'Desligado: contagem manual pelo botão Atualizar km'}
               </div>
             </div>
             <span
-              className={`px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-black shrink-0 ${
+              className={`px-3.5 py-1.5 rounded-xl text-[14px] font-black shrink-0 ${
                 gpsSnapshot?.enabled
                   ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
                   : 'bg-black/25 cockpit-text-secondary'
@@ -957,17 +1095,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             type="button"
             disabled={gpsBusy}
             onClick={handleToggleManualTrip}
-            className="cockpit-btn-secondary min-h-[72px] p-4 rounded-2xl active:scale-98 font-black text-base sm:text-lg flex items-center justify-between space-x-3 transition-all disabled:opacity-60"
+            className="cockpit-btn-secondary min-h-[72px] p-4 rounded-2xl active:scale-98 font-black text-base sm:text-lg flex items-center justify-between space-x-3 transition-all disabled:opacity-60 min-w-0"
           >
-            <div className="flex items-center space-x-3 text-left">
+            <div className="flex items-center space-x-3 text-left min-w-0">
               {gpsSnapshot?.tripActive ? (
                 <Square size={22} className="text-red-500 shrink-0" />
               ) : (
                 <Play size={22} className="text-emerald-400 shrink-0" />
               )}
-              <div>
+              <div className="min-w-0">
                 <div>{gpsSnapshot?.tripActive ? 'Parar viagem' : 'Iniciar viagem'}</div>
-                <div className="text-xs sm:text-sm cockpit-text-secondary font-semibold">
+                <div className="text-[14px] cockpit-text-secondary font-semibold">
                   {gpsSnapshot?.tripActive
                     ? `Viagem em andamento: ${formatDecimal((gpsSnapshot.tripDistanceM || 0) / 1000, 2)} km`
                     : 'Controle manual imediato da viagem atual'}
@@ -975,7 +1113,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             </div>
             {gpsSnapshot?.tripActive && (
-              <span className="font-mono-numbers text-sm font-black text-[var(--accent-text)] shrink-0">
+              <span className="font-mono-numbers text-[14px] font-black text-[var(--accent-text)] shrink-0">
                 {formatDecimal((gpsSnapshot.tripDistanceM || 0) / 1000, 2)} km
               </span>
             )}
@@ -984,7 +1122,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         {/* Instruções amigáveis se permissão negada */}
         {(gpsSnapshot?.permissionState === 'denied' || gpsSnapshot?.permissionState === 'unavailable') && (
-          <div className="cockpit-alert-warn p-4 rounded-2xl flex flex-col space-y-1.5 text-sm sm:text-base">
+          <div className="cockpit-alert-warn p-4 rounded-2xl flex flex-col space-y-1.5 text-[14px] sm:text-base">
             <div className="font-black uppercase">
               {gpsSnapshot.permissionState === 'denied'
                 ? 'Permissão de localização negada'
@@ -998,11 +1136,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         )}
 
         {/* Calibração do GPS */}
-        <div className="cockpit-subcard p-5 rounded-2xl flex flex-col space-y-4">
-          <div className="flex flex-wrap items-center justify-between cockpit-wrap-2">
-            <div className="flex items-center space-x-2.5">
+        <div className="cockpit-subcard p-5 rounded-2xl flex flex-col space-y-4 min-w-0">
+          <div className="flex flex-wrap items-center justify-between cockpit-wrap-2 min-w-0">
+            <div className="flex items-center space-x-2.5 min-w-0">
               <Sliders size={20} className="text-[var(--accent-text)] shrink-0" />
-              <div>
+              <div className="min-w-0">
                 <h4 className="text-lg font-black cockpit-text-primary">
                   Calibração do Odômetro (Fator atual:{' '}
                   <span className="font-mono-numbers text-[var(--accent-text)]">
@@ -1010,7 +1148,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </span>
                   )
                 </h4>
-                <p className="text-xs sm:text-sm cockpit-text-secondary font-semibold">
+                <p className="text-[14px] cockpit-text-secondary font-semibold">
                   Compare um trecho no painel do carro com a distância medida pelo GPS (faixa segura: 0,95 a 1,10).
                 </p>
               </div>
@@ -1019,7 +1157,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               type="button"
               disabled={gpsBusy}
               onClick={handleMarkStretch}
-              className="cockpit-btn-secondary min-h-[44px] px-4 rounded-xl font-black text-xs sm:text-sm shrink-0"
+              className="cockpit-btn-secondary min-h-[46px] px-4 rounded-xl font-black text-[14px] shrink-0"
             >
               {stretchAnchorM === null ? 'Marcar início de trecho' : 'Capturar distância GPS'}
             </button>
@@ -1027,7 +1165,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="flex flex-col space-y-1">
-              <label htmlFor="gps-odo-start" className="text-xs font-black uppercase cockpit-text-secondary">
+              <label htmlFor="gps-odo-start" className="text-[14px] font-black uppercase cockpit-text-secondary">
                 Odômetro início (km)
               </label>
               <input
@@ -1042,7 +1180,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
 
             <div className="flex flex-col space-y-1">
-              <label htmlFor="gps-odo-end" className="text-xs font-black uppercase cockpit-text-secondary">
+              <label htmlFor="gps-odo-end" className="text-[14px] font-black uppercase cockpit-text-secondary">
                 Odômetro fim (km)
               </label>
               <input
@@ -1057,7 +1195,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
 
             <div className="flex flex-col space-y-1">
-              <label htmlFor="gps-dist-km" className="text-xs font-black uppercase cockpit-text-secondary">
+              <label htmlFor="gps-dist-km" className="text-[14px] font-black uppercase cockpit-text-secondary">
                 Distância GPS (km)
               </label>
               <input
@@ -1094,13 +1232,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
 
         {/* Diagnóstico: Testar GPS */}
-        <div className="cockpit-subcard p-5 rounded-2xl flex flex-col space-y-3">
-          <div className="flex flex-wrap items-center justify-between cockpit-wrap-2">
-            <div className="flex items-center space-x-2.5">
+        <div className="cockpit-subcard p-5 rounded-2xl flex flex-col space-y-3 min-w-0">
+          <div className="flex flex-wrap items-center justify-between cockpit-wrap-2 min-w-0">
+            <div className="flex items-center space-x-2.5 min-w-0">
               <Activity size={20} className="text-[var(--accent-text)] shrink-0" />
-              <div>
+              <div className="min-w-0">
                 <h4 className="text-lg font-black cockpit-text-primary">Diagnóstico do GPS</h4>
-                <p className="text-xs sm:text-sm cockpit-text-secondary font-semibold">
+                <p className="text-[14px] cockpit-text-secondary font-semibold">
                   Verifica coordenadas, precisão atual (máx. 30 m), velocidade e sinal na central.
                 </p>
               </div>
@@ -1109,7 +1247,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               type="button"
               disabled={testingGps}
               onClick={handleTestGps}
-              className="cockpit-btn-secondary min-h-[48px] px-5 rounded-xl font-black text-sm shrink-0 disabled:opacity-60"
+              className="cockpit-btn-secondary min-h-[48px] px-5 rounded-xl font-black text-[14px] shrink-0 disabled:opacity-60"
             >
               {testingGps ? 'Testando GPS…' : 'Testar GPS'}
             </button>
@@ -1117,7 +1255,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
           {gpsTestResult && (
             <div
-              className={`p-4 rounded-xl text-sm font-bold flex flex-col space-y-1 ${
+              className={`p-4 rounded-xl text-[14px] font-bold flex flex-col space-y-1 min-w-0 ${
                 gpsTestResult.ok && gpsTestResult.hasSignal
                   ? 'cockpit-alert-ok'
                   : gpsTestResult.ok
@@ -1129,7 +1267,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 {gpsTestResult.hasSignal ? 'Sinal disponível' : 'Sem sinal adequado'} — {gpsTestResult.message}
               </div>
               {gpsTestResult.ok && gpsTestResult.lat !== undefined && gpsTestResult.lon !== undefined && (
-                <div className="font-mono-numbers text-xs sm:text-sm opacity-95">
+                <div className="font-mono-numbers text-[14px] opacity-95 break-words">
                   Lat/Lon: {gpsTestResult.lat.toFixed(5)}, {gpsTestResult.lon.toFixed(5)} • Precisão:{' '}
                   {gpsTestResult.accuracyM ?? '--'} m • Vel.: {gpsTestResult.speedKmh ?? 0} km/h • Leitura há{' '}
                   {gpsTestResult.ageSeconds ?? 0}s
@@ -1139,19 +1277,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           )}
 
           {recentTrips.length > 0 && (
-            <div className="pt-2 border-t cockpit-divider flex flex-col space-y-1.5">
-              <div className="text-xs font-black uppercase cockpit-text-secondary">
+            <div className="pt-2 border-t cockpit-divider flex flex-col space-y-1.5 min-w-0">
+              <div className="text-[14px] font-black uppercase cockpit-text-secondary">
                 Últimas viagens registradas (somente distância e resumo)
               </div>
               {recentTrips.map((trip) => (
                 <div
                   key={trip.id}
-                  className="flex flex-wrap items-center justify-between cockpit-wrap-2 text-xs sm:text-sm cockpit-text-secondary font-bold"
+                  className="flex flex-wrap items-center justify-between cockpit-wrap-2 text-[14px] cockpit-text-secondary font-bold"
                 >
                   <span className="font-mono-numbers cockpit-text-primary">
-                    {new Date(trip.inicio).toLocaleString('pt-BR', {
-                      day: '2-digit',
-                      month: '2-digit',
+                    {formatShortDate(trip.inicio)}{' '}
+                    {new Date(trip.inicio).toLocaleTimeString('pt-BR', {
                       hour: '2-digit',
                       minute: '2-digit',
                     })}{' '}
@@ -1261,8 +1398,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </button>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between cockpit-wrap-2 text-xs sm:text-sm cockpit-text-secondary font-bold">
-          <span>
+        <div className="flex flex-wrap items-center justify-between cockpit-wrap-2 text-[14px] cockpit-text-secondary font-bold">
+          <span className="min-w-0">
             No WebView Android, se o download direto não iniciar, use &quot;Copiar backup (texto)&quot;.
           </span>
           <button
@@ -1275,7 +1412,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 setTextBackupMode('import');
               }
             }}
-            className="underline font-black cockpit-text-primary hover:opacity-80 flex items-center space-x-1.5"
+            className="underline font-black cockpit-text-primary hover:opacity-80 flex items-center space-x-1.5 shrink-0"
           >
             <FileText size={16} />
             <span>{textBackupMode === 'import' ? 'Fechar restauração por texto' : 'Colar backup (texto)'}</span>
@@ -1283,7 +1420,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
 
         {textBackupMode !== 'none' && (
-          <div className="cockpit-subcard p-4 sm:p-5 rounded-2xl flex flex-col space-y-3 border border-[var(--accent-border)]">
+          <div className="cockpit-subcard p-4 sm:p-5 rounded-2xl flex flex-col space-y-3 border border-[var(--accent-border)] min-w-0">
             <div className="flex flex-wrap items-center justify-between cockpit-wrap-2">
               <h4 className="text-base font-black cockpit-text-primary">
                 {textBackupMode === 'export'
@@ -1293,7 +1430,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <button
                 type="button"
                 onClick={() => setTextBackupMode('none')}
-                className="text-xs uppercase font-black px-3 py-1.5 rounded-xl bg-black/25 hover:bg-black/40 cockpit-text-primary"
+                className="text-[14px] uppercase font-black px-3 py-1.5 rounded-xl bg-black/25 hover:bg-black/40 cockpit-text-primary shrink-0"
               >
                 Fechar
               </button>
@@ -1310,36 +1447,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   ? 'Cole aqui o texto gerado anteriormente por "Copiar backup (texto)"...'
                   : ''
               }
-              className="cockpit-input w-full p-3 rounded-xl text-xs font-mono break-all focus:border-[var(--accent)] focus:outline-none"
+              className="cockpit-input w-full p-3 rounded-xl text-[14px] font-mono break-all focus:border-[var(--accent)] focus:outline-none"
             />
-            <div className="flex flex-wrap items-center cockpit-wrap-2">
-              {textBackupMode === 'export' ? (
-                <button
-                  type="button"
-                  onClick={handleCopyTextBackup}
-                  className="min-h-[48px] px-5 rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] font-black text-sm flex items-center space-x-2"
-                >
-                  <Copy size={18} />
-                  <span>Copiar novamente</span>
-                </button>
-              ) : (
+            {textBackupMode === 'import' && (
+              <div className="flex flex-wrap items-center cockpit-wrap-2">
                 <button
                   type="button"
                   disabled={restoringText}
                   onClick={handleRestoreTextBackup}
-                  className="min-h-[48px] px-5 rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] font-black text-sm disabled:opacity-60"
+                  className="min-h-[48px] px-5 rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] font-black text-[15px] disabled:opacity-60"
                 >
                   {restoringText ? 'Restaurando…' : 'Restaurar backup colado'}
                 </button>
-              )}
-            </div>
+              </div>
+            )}
           </div>
         )}
 
         {/* Backup Automático & Armazenamento Persistente */}
-        <div className="cockpit-subcard p-6 rounded-2xl flex flex-col space-y-4">
-          <div className="flex flex-col md:flex-row md:items-center justify-between space-y-4 md:space-y-0 md:space-x-4">
-            <div>
+        <div className="cockpit-subcard p-6 rounded-2xl flex flex-col space-y-4 min-w-0">
+          <div className="flex flex-col md:flex-row md:items-center justify-between space-y-4 md:space-y-0 md:space-x-4 min-w-0">
+            <div className="min-w-0">
               <h4 className="text-lg font-black cockpit-text-primary">Backup Automático Local (Últimas 3 cópias)</h4>
               <p className="text-base cockpit-text-secondary font-bold mt-0.5">
                 Último backup automático:{' '}
@@ -1347,11 +1475,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   {lastAutoBackup ? lastAutoBackup.dateTimeText : 'Nenhum gravado ainda'}
                 </span>
               </p>
-              <p className="text-xs sm:text-sm cockpit-text-muted font-semibold mt-1">
+              <p className="text-[14px] cockpit-text-muted font-semibold mt-1">
                 Local das cópias: {getAutoBackupLocationLabel()}
               </p>
               {autoBackups.length > 1 && (
-                <p className="text-xs sm:text-sm cockpit-text-muted font-semibold mt-1">
+                <p className="text-[14px] cockpit-text-muted font-semibold mt-1 break-words">
                   Cópias disponíveis: {autoBackups.map((b) => b.dateTimeText).join(' • ')}
                 </p>
               )}
@@ -1361,7 +1489,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <button
                 type="button"
                 onClick={handleSaveAutoBackupNow}
-                className="cockpit-btn-secondary min-h-[54px] px-5 rounded-2xl font-black text-sm sm:text-base transition-all active:scale-95"
+                className="cockpit-btn-secondary min-h-[54px] px-5 rounded-2xl font-black text-[15px] sm:text-base transition-all active:scale-95"
               >
                 Salvar Agora
               </button>
@@ -1369,7 +1497,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 type="button"
                 disabled={restoringAutoBackup || !lastAutoBackup}
                 onClick={() => handleRestoreAutoBackup(lastAutoBackup?.id)}
-                className="min-h-[54px] px-6 rounded-2xl bg-[var(--accent)] text-[var(--accent-fg)] font-black text-sm sm:text-base transition-all active:scale-95 disabled:opacity-50"
+                className="min-h-[54px] px-6 rounded-2xl bg-[var(--accent)] text-[var(--accent-fg)] font-black text-[15px] sm:text-base transition-all active:scale-95 disabled:opacity-50"
               >
                 {restoringAutoBackup ? 'Restaurando…' : 'Restaurar backup'}
               </button>
@@ -1377,12 +1505,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
 
           {preMigrationBackups.length > 0 && (
-            <div className="pt-4 border-t cockpit-divider flex flex-col space-y-3">
-              <div>
+            <div className="pt-4 border-t cockpit-divider flex flex-col space-y-3 min-w-0">
+              <div className="min-w-0">
                 <h4 className="text-base sm:text-lg font-black cockpit-text-primary">
                   Backups Pré-Migração (mantidos fora das 3 cópias por 30 dias)
                 </h4>
-                <p className="text-xs sm:text-sm cockpit-text-muted font-semibold mt-0.5">
+                <p className="text-[14px] cockpit-text-muted font-semibold mt-0.5">
                   Gravados automaticamente antes de atualizar a estrutura do banco. Só são apagados após 30 dias ou se você remover manualmente.
                 </p>
               </div>
@@ -1390,13 +1518,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 {preMigrationBackups.map((entry) => (
                   <div
                     key={entry.id}
-                    className="cockpit-display p-3.5 sm:p-4 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between space-y-3 sm:space-y-0 sm:space-x-3"
+                    className="cockpit-display p-3.5 sm:p-4 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between space-y-3 sm:space-y-0 sm:space-x-3 min-w-0"
                   >
-                    <div className="min-w-0">
-                      <div className="text-sm sm:text-base font-black cockpit-text-primary font-mono break-all">
-                        {entry.fileName}
-                      </div>
-                      <div className="text-xs sm:text-sm cockpit-text-secondary font-bold mt-0.5">
+                    <div className="min-w-0 flex-1">
+                      <ExpandableText
+                        text={entry.fileName}
+                        lines={1}
+                        className="text-[14px] sm:text-base font-black cockpit-text-primary font-mono"
+                      />
+                      <div className="text-[14px] cockpit-text-secondary font-bold mt-0.5">
                         {entry.migrationVersion ? `Antes da migração v${entry.migrationVersion} • ` : ''}
                         {entry.dateTimeText}
                       </div>
@@ -1406,7 +1536,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         type="button"
                         disabled={restoringAutoBackup || deletingPreMigId === entry.id}
                         onClick={() => handleRestoreAutoBackup(entry.id)}
-                        className="min-h-[44px] px-4 rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] font-black text-xs sm:text-sm transition-all active:scale-95 disabled:opacity-50"
+                        className="min-h-[44px] px-4 rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] font-black text-[14px] transition-all active:scale-95 disabled:opacity-50"
                       >
                         {restoringAutoBackup ? 'Restaurando…' : 'Restaurar'}
                       </button>
@@ -1414,7 +1544,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         type="button"
                         disabled={restoringAutoBackup || deletingPreMigId === entry.id}
                         onClick={() => handleDeletePreMigrationBackup(entry.id)}
-                        className="cockpit-btn-secondary min-h-[44px] px-4 rounded-xl font-black text-xs sm:text-sm transition-all active:scale-95 disabled:opacity-50"
+                        className="cockpit-btn-secondary min-h-[44px] px-4 rounded-xl font-black text-[14px] transition-all active:scale-95 disabled:opacity-50"
                       >
                         {deletingPreMigId === entry.id ? 'Apagando…' : 'Apagar'}
                       </button>
@@ -1425,24 +1555,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           )}
 
-          <div className="pt-4 border-t cockpit-divider flex flex-col md:flex-row md:items-center justify-between space-y-5 md:space-y-0 md:space-x-5">
-            <div className="flex items-start space-x-4">
+          <div className="pt-4 border-t cockpit-divider flex flex-col md:flex-row md:items-center justify-between space-y-4 md:space-y-0 md:space-x-5 min-w-0">
+            <div className="flex items-start space-x-4 min-w-0">
               <div className="cockpit-display w-12 h-12 rounded-xl flex items-center justify-center cockpit-text-primary shrink-0">
                 <ShieldCheck size={26} />
               </div>
-              <div>
+              <div className="min-w-0">
                 <h4 className="text-lg font-black cockpit-text-primary">Armazenamento no Navegador</h4>
-                <p className="text-base cockpit-text-secondary font-bold mt-0.5">{persistStatus}</p>
+                <p className="text-[15px] sm:text-base cockpit-text-secondary font-bold mt-0.5 break-words">{persistStatus}</p>
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={handleRequestPersistence}
-              className="cockpit-btn-secondary min-h-[58px] px-6 rounded-2xl font-black text-base shrink-0 transition-all active:scale-95"
-            >
-              Solicitar Persistência Total
-            </button>
+            {persistStatus.startsWith('Persistente Ativo') ? (
+              <span className="cockpit-alert-ok px-4 py-2 rounded-xl text-[14px] font-black shrink-0 self-start md:self-center">
+                Protegido
+              </span>
+            ) : (
+              <button
+                type="button"
+                onClick={handleRequestPersistence}
+                className="cockpit-btn-secondary min-h-[54px] px-6 rounded-2xl font-black text-[15px] sm:text-base shrink-0 transition-all active:scale-95"
+              >
+                Solicitar Persistência
+              </button>
+            )}
           </div>
         </div>
 
@@ -1508,25 +1644,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               : 'Gerenciada pelo Android';
 
           return (
-            <div className="cockpit-subcard p-5 sm:p-6 rounded-2xl flex flex-col space-y-4">
-              <div className="flex flex-wrap items-center justify-between cockpit-wrap-3">
-                <div className="flex items-center space-x-3">
+            <div className="cockpit-subcard p-5 sm:p-6 rounded-2xl flex flex-col space-y-4 min-w-0">
+              <div className="flex flex-wrap items-center justify-between cockpit-wrap-3 min-w-0">
+                <div className="flex items-center space-x-3 min-w-0">
                   <div className="cockpit-display w-12 h-12 rounded-xl flex items-center justify-center text-[var(--accent-text)] shrink-0">
                     <Clock size={24} />
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <h4 className="text-lg font-black cockpit-text-primary">
                       Data e Hora do Sistema Android
                     </h4>
-                    <p className="text-xs sm:text-sm cockpit-text-secondary font-bold">
+                    <p className="text-[14px] cockpit-text-secondary font-bold">
                       Usada automaticamente no vencimento por meses, dias e data fixa das peças.
                     </p>
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center cockpit-wrap-2">
+                <div className="flex flex-wrap items-center cockpit-wrap-2 shrink-0">
                   <span
-                    className={`px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-black ${
+                    className={`px-3.5 py-1.5 rounded-xl text-[14px] font-black ${
                       snap.isSystemClockReset ? 'cockpit-alert-warn' : 'cockpit-alert-ok'
                     }`}
                   >
@@ -1542,7 +1678,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           : `Hora sincronizada: ${updated.dateText} às ${updated.timeText}.`,
                       });
                     }}
-                    className="cockpit-btn-secondary min-h-[44px] px-4 rounded-xl font-black text-xs sm:text-sm flex items-center space-x-2"
+                    className="cockpit-btn-secondary min-h-[44px] px-4 rounded-xl font-black text-[14px] flex items-center space-x-2"
                   >
                     <RefreshCw size={16} />
                     <span>Verificar hora</span>
@@ -1550,28 +1686,28 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
-                <div className="cockpit-display p-3.5 rounded-xl">
-                  <div className="text-[11px] font-black uppercase cockpit-text-muted">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-[14px]">
+                <div className="cockpit-display p-3.5 rounded-xl min-w-0">
+                  <div className="text-[14px] font-black uppercase cockpit-text-muted">
                     Data e hora em uso
                   </div>
                   <div className="text-base sm:text-lg font-black font-mono-numbers cockpit-text-primary mt-0.5">
                     {snap.dateText} · {snap.timeText}
                   </div>
                 </div>
-                <div className="cockpit-display p-3.5 rounded-xl">
-                  <div className="text-[11px] font-black uppercase cockpit-text-muted">
+                <div className="cockpit-display p-3.5 rounded-xl min-w-0">
+                  <div className="text-[14px] font-black uppercase cockpit-text-muted">
                     Origem da hora
                   </div>
-                  <div className="text-sm sm:text-base font-black cockpit-text-primary mt-0.5">
+                  <div className="text-[14px] sm:text-base font-black cockpit-text-primary mt-0.5 break-words">
                     {sourceLabel}
                   </div>
                 </div>
-                <div className="cockpit-display p-3.5 rounded-xl">
-                  <div className="text-[11px] font-black uppercase cockpit-text-muted">
+                <div className="cockpit-display p-3.5 rounded-xl min-w-0">
+                  <div className="text-[14px] font-black uppercase cockpit-text-muted">
                     Fuso / Hora automática
                   </div>
-                  <div className="text-xs sm:text-sm font-black cockpit-text-primary mt-0.5 break-words">
+                  <div className="text-[14px] font-black cockpit-text-primary mt-0.5 break-words">
                     {snap.timeZone} • {autoTimeLabel}
                   </div>
                 </div>
@@ -1580,127 +1716,153 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           );
         })()}
 
-        {/* Atualização pelo GitHub (APK) */}
-        <div className="cockpit-subcard p-6 rounded-2xl flex flex-col space-y-4">
-          <div className="flex flex-wrap items-center justify-between cockpit-wrap-3">
-            <div className="flex items-center space-x-3">
+        {/* Atualização manual pelo GitHub (APK) — compacta fora do app nativo para evitar duplicidade */}
+        <div className="cockpit-subcard p-5 sm:p-6 rounded-2xl flex flex-col space-y-4 min-w-0">
+          <div className="flex flex-wrap items-center justify-between cockpit-wrap-3 min-w-0">
+            <div className="flex items-center space-x-3 min-w-0">
               <div className="cockpit-display w-12 h-12 rounded-xl flex items-center justify-center text-[var(--accent-text)] shrink-0">
                 <GitBranch size={24} />
               </div>
-              <div>
+              <div className="min-w-0">
                 <h4 className="text-lg font-black cockpit-text-primary">
-                  Atualização pelo GitHub (APK)
+                  Atualização manual via GitHub (APK)
                 </h4>
                 <p className="text-[14px] cockpit-text-secondary font-bold">
-                  Versão instalada: <span className="font-mono-numbers cockpit-text-primary">v{CURRENT_APP_VERSION}</span>
+                  Pacote Android APK:{' '}
+                  <span className="font-mono-numbers cockpit-text-primary">v{APP_VERSION}</span>
                 </p>
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={handleCheckGithubUpdate}
-              disabled={checkingUpdate}
-              className="cockpit-btn-secondary min-h-[58px] px-6 rounded-2xl font-black text-base flex items-center justify-center space-x-2 transition-all active:scale-95 disabled:opacity-60"
-            >
-              <RefreshCw size={20} className={checkingUpdate ? 'animate-spin' : ''} />
-              <span>{checkingUpdate ? 'Consultando GitHub...' : 'Verificar Atualização'}</span>
-            </button>
-          </div>
-
-          <div className="flex flex-col sm:flex-row sm:items-center space-y-2 sm:space-y-0 sm:space-x-2">
-            <label htmlFor="github-repo-input" className="text-[14px] font-bold cockpit-text-secondary shrink-0">
-              Repositório GitHub:
-            </label>
-            <input
-              id="github-repo-input"
-              type="text"
-              placeholder="usuario/car-control"
-              value={githubRepo}
-              onChange={(e) => handleSaveGithubRepo(e.target.value)}
-              className="cockpit-input flex-1 h-14 px-4 rounded-xl focus:border-[var(--accent)] focus:outline-none text-base font-mono-numbers font-bold"
-            />
-          </div>
-
-          {updateInfo.status === 'available' && (
-            <div className="cockpit-alert-warn p-4 rounded-2xl flex flex-col space-y-3">
-              <div className="flex flex-wrap items-center justify-between cockpit-wrap-3">
-                <div>
-                  <p className="text-base font-black">
-                    Nova versão disponível: v{updateInfo.latestVersion}
-                  </p>
-                  <p className="text-[14px] font-bold opacity-90">
-                    Baixe no navegador e instale o novo APK por cima do atual sem perder seus dados.
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center cockpit-wrap-2">
-                  {updateInfo.downloadUrl ? (
-                    <a
-                      href={updateInfo.downloadUrl}
-                      target={isNativeCapacitorPlatform() ? undefined : '_blank'}
-                      rel={isNativeCapacitorPlatform() ? undefined : 'noopener noreferrer'}
-                      onClick={() => {
-                        setStatusMsg({
-                          text: 'Abrindo download do APK no navegador do sistema… Após baixar, toque no arquivo para instalar.',
-                        });
-                      }}
-                      className="min-h-[58px] px-6 rounded-2xl bg-[var(--accent)] hover:brightness-110 active:scale-95 text-[var(--accent-fg)] font-black text-base flex items-center justify-center space-x-2 shadow-md"
-                    >
-                      <Download size={20} strokeWidth={2.8} />
-                      <span>Baixar APK v{updateInfo.latestVersion}</span>
-                    </a>
-                  ) : null}
-
-                  {(updateInfo.downloadUrl || updateInfo.releasePageUrl) && (
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const targetUrl = updateInfo.downloadUrl || updateInfo.releasePageUrl || '';
-                        const copied = await copyTextWithFallback(targetUrl);
-                        setStatusMsg({
-                          text: copied
-                            ? 'Link do APK copiado! Cole no navegador da central se o download não abrir.'
-                            : targetUrl,
-                        });
-                      }}
-                      className="cockpit-btn-secondary min-h-[58px] px-4 rounded-2xl font-black text-sm flex items-center justify-center space-x-2"
-                    >
-                      <Copy size={18} />
-                      <span>Copiar link</span>
-                    </button>
-                  )}
-
-                  {!updateInfo.downloadUrl && updateInfo.releasePageUrl ? (
-                    <a
-                      href={updateInfo.releasePageUrl}
-                      target={isNativeCapacitorPlatform() ? undefined : '_blank'}
-                      rel={isNativeCapacitorPlatform() ? undefined : 'noopener noreferrer'}
-                      className="min-h-[58px] px-6 rounded-2xl bg-[var(--accent)] hover:brightness-110 active:scale-95 text-[var(--accent-fg)] font-black text-base flex items-center justify-center space-x-2 shadow-md"
-                    >
-                      <ExternalLink size={20} />
-                      <span>Abrir Release</span>
-                    </a>
-                  ) : null}
-                </div>
+            {showGithubApkBox ? (
+              <div className="flex flex-wrap items-center cockpit-wrap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleCheckGithubUpdate}
+                  disabled={checkingUpdate}
+                  className="cockpit-btn-secondary min-h-[52px] px-5 rounded-2xl font-black text-[15px] flex items-center justify-center space-x-2 transition-all active:scale-95 disabled:opacity-60"
+                >
+                  <RefreshCw size={18} className={checkingUpdate ? 'animate-spin shrink-0' : 'shrink-0'} />
+                  <span>{checkingUpdate ? 'Consultando GitHub…' : 'Buscar APK no GitHub'}</span>
+                </button>
+                {!isNativeCapacitorPlatform() && (
+                  <button
+                    type="button"
+                    onClick={() => setShowGithubApkBox(false)}
+                    className="cockpit-btn-secondary min-h-[52px] px-4 rounded-2xl font-black text-[14px]"
+                  >
+                    Ocultar
+                  </button>
+                )}
               </div>
-              <p className="text-xs font-bold opacity-85">
-                Dica: se aparecer erro de &quot;App não instalado&quot; porque o APK atual foi compilado localmente no PC (assinatura diferente do GitHub), faça um backup acima, desinstale o antigo uma única vez e instale o do GitHub.
-              </p>
-            </div>
-          )}
+            ) : (
+              <button
+                type="button"
+                onClick={() => setShowGithubApkBox(true)}
+                className="cockpit-btn-secondary min-h-[48px] px-4 rounded-2xl font-black text-[14px] shrink-0"
+              >
+                Configurar APK GitHub
+              </button>
+            )}
+          </div>
 
-          {updateInfo.status === 'latest' && (
-            <div className="cockpit-alert-ok p-4 rounded-2xl flex items-center space-x-2.5 text-base font-black">
-              <Check size={22} strokeWidth={3} />
-              <span>Você já está na versão mais recente (v{updateInfo.latestVersion}).</span>
-            </div>
-          )}
+          {showGithubApkBox && (
+            <>
+              <div className="flex flex-col sm:flex-row sm:items-center space-y-2 sm:space-y-0 sm:space-x-2 min-w-0">
+                <label htmlFor="github-repo-input" className="text-[14px] font-bold cockpit-text-secondary shrink-0">
+                  Repositório GitHub:
+                </label>
+                <input
+                  id="github-repo-input"
+                  type="text"
+                  placeholder="usuario/car-control"
+                  value={githubRepo}
+                  onChange={(e) => handleSaveGithubRepo(e.target.value)}
+                  className="cockpit-input flex-1 min-w-0 h-14 px-4 rounded-xl focus:border-[var(--accent)] focus:outline-none text-base font-mono-numbers font-bold"
+                />
+              </div>
 
-          {updateInfo.status === 'error' && (
-            <div className="cockpit-alert-exp p-4 rounded-2xl flex items-center space-x-2.5 text-[14px] sm:text-base font-bold">
-              <AlertCircle size={22} className="shrink-0" />
-              <span>{updateInfo.message}</span>
-            </div>
+              {updateInfo.status === 'available' && (
+                <div className="cockpit-alert-warn p-4 rounded-2xl flex flex-col space-y-3 min-w-0">
+                  <div className="flex flex-wrap items-center justify-between cockpit-wrap-3 min-w-0">
+                    <div className="min-w-0">
+                      <p className="text-base font-black">
+                        Nova versão APK disponível: v{updateInfo.latestVersion}
+                      </p>
+                      <p className="text-[14px] font-bold opacity-90">
+                        Baixe no navegador e instale o novo APK por cima do atual sem perder seus dados.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center cockpit-wrap-2 shrink-0">
+                      {updateInfo.downloadUrl ? (
+                        <a
+                          href={updateInfo.downloadUrl}
+                          target={isNativeCapacitorPlatform() ? undefined : '_blank'}
+                          rel={isNativeCapacitorPlatform() ? undefined : 'noopener noreferrer'}
+                          onClick={() => {
+                            setStatusMsg({
+                              text: 'Abrindo download do APK no navegador do sistema… Após baixar, toque no arquivo para instalar.',
+                            });
+                          }}
+                          className="min-h-[54px] px-5 rounded-2xl bg-[var(--accent)] hover:brightness-110 active:scale-95 text-[var(--accent-fg)] font-black text-[15px] flex items-center justify-center space-x-2 shadow-md"
+                        >
+                          <Download size={20} strokeWidth={2.8} />
+                          <span>Baixar APK v{updateInfo.latestVersion}</span>
+                        </a>
+                      ) : null}
+
+                      {(updateInfo.downloadUrl || updateInfo.releasePageUrl) && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const targetUrl = updateInfo.downloadUrl || updateInfo.releasePageUrl || '';
+                            const copied = await copyTextWithFallback(targetUrl);
+                            setStatusMsg({
+                              text: copied
+                                ? 'Link do APK copiado! Cole no navegador da central se o download não abrir.'
+                                : targetUrl,
+                            });
+                          }}
+                          className="cockpit-btn-secondary min-h-[54px] px-4 rounded-2xl font-black text-[14px] flex items-center justify-center space-x-2"
+                        >
+                          <Copy size={18} />
+                          <span>Copiar link</span>
+                        </button>
+                      )}
+
+                      {!updateInfo.downloadUrl && updateInfo.releasePageUrl ? (
+                        <a
+                          href={updateInfo.releasePageUrl}
+                          target={isNativeCapacitorPlatform() ? undefined : '_blank'}
+                          rel={isNativeCapacitorPlatform() ? undefined : 'noopener noreferrer'}
+                          className="min-h-[54px] px-5 rounded-2xl bg-[var(--accent)] hover:brightness-110 active:scale-95 text-[var(--accent-fg)] font-black text-[15px] flex items-center justify-center space-x-2 shadow-md"
+                        >
+                          <ExternalLink size={20} />
+                          <span>Abrir Release</span>
+                        </a>
+                      ) : null}
+                    </div>
+                  </div>
+                  <p className="text-[14px] font-bold opacity-85">
+                    Dica: se aparecer erro de &quot;App não instalado&quot; porque o APK atual foi compilado localmente no PC (assinatura diferente do GitHub), faça um backup acima, desinstale o antigo uma única vez e instale o do GitHub.
+                  </p>
+                </div>
+              )}
+
+              {updateInfo.status === 'latest' && (
+                <div className="cockpit-alert-ok p-4 rounded-2xl flex items-center space-x-2.5 text-[15px] font-black">
+                  <Check size={22} strokeWidth={3} className="shrink-0" />
+                  <span>APK já está na versão mais recente (v{updateInfo.latestVersion}).</span>
+                </div>
+              )}
+
+              {updateInfo.status === 'error' && (
+                <div className="cockpit-alert-exp p-4 rounded-2xl flex items-center space-x-2.5 text-[14px] sm:text-base font-bold">
+                  <AlertCircle size={22} className="shrink-0" />
+                  <span>{updateInfo.message}</span>
+                </div>
+              )}
+            </>
           )}
         </div>
 
@@ -1737,8 +1899,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
 
         {/* Créditos do Desenvolvedor */}
-        <div className="pt-3 border-t cockpit-divider flex flex-wrap items-center justify-between cockpit-wrap-3 text-sm cockpit-text-secondary font-bold">
-          <div className="flex items-center space-x-3">
+        <div className="pt-3 border-t cockpit-divider flex flex-wrap items-center justify-between cockpit-wrap-3 text-[14px] cockpit-text-secondary font-bold">
+          <div className="flex items-center space-x-3 min-w-0">
             <img
               src={resolvePublicAssetPath('assets/logo-3facil.png')}
               alt="3FACIL"
@@ -1748,8 +1910,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               Desenvolvido por <strong className="cockpit-text-primary">3facil.com</strong>
             </span>
           </div>
-          <span className="text-xs font-mono-numbers cockpit-text-muted">
-            Car Control v{CURRENT_APP_VERSION}
+          <span className="text-[14px] font-mono-numbers cockpit-text-muted">
+            Car Control v{activeUpdateState.currentVersion}
           </span>
         </div>
       </div>

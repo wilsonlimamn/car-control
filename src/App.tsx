@@ -33,13 +33,11 @@ import type { PersistenceStatus } from './db/types';
 import { buildSampleDataset } from './db/schema';
 import { calculatePartStats, getTodayIso, formatNumber } from './utils/calculations';
 import { clockSync, type ClockSnapshot } from './utils/clockSync';
+import { appUpdater, type AppUpdateState } from './utils/appUpdater';
 import {
   checkOutdatedWebView,
-  copyTextWithFallback,
   detectAndApplyLowPerfMode,
   dismissPreviousBootFailure,
-  getDiagnosticText,
-  getPreviousCrashReportText,
   hasPreviousBootFailure,
   hideBootSplash,
   markBootDone,
@@ -52,13 +50,11 @@ import {
 import { ChunkErrorBoundary, lazyWithRetry } from './utils/lazyWithRetry';
 import { syncStatusBarTheme } from './utils/statusBar';
 import { Navigation } from './components/Navigation';
+import { AlertStrip, buildOrderedStripAlerts } from './components/AlertStrip';
+import { HomeView } from './views/HomeView';
 import { AlertTriangle } from 'lucide-react';
 
-// Code splitting com retry automático (até 3 tentativas) em WebView lento
-const HomeView = lazyWithRetry(
-  () => import('./views/HomeView').then((m) => ({ default: m.HomeView })),
-  'Início'
-);
+// Code splitting com retry automático (até 3 tentativas) em WebView lento para abas secundárias e modais
 const PartsView = lazyWithRetry(
   () => import('./views/PartsView').then((m) => ({ default: m.PartsView })),
   'Peças'
@@ -142,7 +138,6 @@ function ViewFallback() {
 function App() {
   const [isReady, setIsReady] = useState(false);
   const [isSamplePreviewMode, setIsSamplePreviewMode] = useState(false);
-  const [showDetails, setShowDetails] = useState(false);
   const [bootAttempt, setBootAttempt] = useState(0);
   const [currentTab, setCurrentTab] = useState<TabType>('home');
   const [persistenceStatus, setPersistenceStatus] = useState<PersistenceStatus>(() => getPersistenceStatus());
@@ -150,8 +145,8 @@ function App() {
   const [dismissedBannerMsg, setDismissedBannerMsg] = useState<string | null>(null);
   const [autoRestoredDate, setAutoRestoredDate] = useState<string | null>(null);
   const [showPrevCrashBanner, setShowPrevCrashBanner] = useState<boolean>(() => hasPreviousBootFailure());
-  const [showPrevCrashReport, setShowPrevCrashReport] = useState(false);
-  const [copiedCrashReport, setCopiedCrashReport] = useState(false);
+  const [updateState, setUpdateState] = useState<AppUpdateState>(() => appUpdater.getState());
+  const [isInputFocused, setIsInputFocused] = useState(false);
   const [outdatedWebView] = useState(() => checkOutdatedWebView());
   const [bypassOldWebView, setBypassOldWebView] = useState<boolean>(() => {
     try {
@@ -293,7 +288,61 @@ function App() {
       ...loadedParts.map((p) => p.due_date),
       ...loadedHistory.map((h) => h.change_date),
     ]);
+    return st;
   }, []);
+
+  useEffect(() => {
+    return appUpdater.subscribe(setUpdateState);
+  }, []);
+
+  useEffect(() => {
+    if (!isReady || isSamplePreviewMode) return;
+    return appUpdater.start();
+  }, [isReady, isSamplePreviewMode]);
+
+  useEffect(() => {
+    const checkFocused = () => {
+      const el = document.activeElement;
+      const tag = el?.tagName?.toUpperCase() || '';
+      setIsInputFocused(tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT');
+    };
+    document.addEventListener('focusin', checkFocused);
+    document.addEventListener('focusout', checkFocused);
+    return () => {
+      document.removeEventListener('focusin', checkFocused);
+      document.removeEventListener('focusout', checkFocused);
+    };
+  }, []);
+
+  useEffect(() => {
+    const anyModalOpen =
+      isFuelModalOpen ||
+      isKmModalOpen ||
+      isFuelLevelModalOpen ||
+      isConsumptionModalOpen ||
+      isVehicleModalOpen ||
+      isPartConfigOpen ||
+      confirmData.isOpen;
+    appUpdater.setModalOrEditActive(anyModalOpen || isInputFocused);
+  }, [
+    isFuelModalOpen,
+    isKmModalOpen,
+    isFuelLevelModalOpen,
+    isConsumptionModalOpen,
+    isVehicleModalOpen,
+    isPartConfigOpen,
+    confirmData.isOpen,
+    isInputFocused,
+  ]);
+
+  useEffect(() => {
+    if (!autoRestoredDate) return;
+    const id = window.setTimeout(() => {
+      clearAutoRestoredBackupDate();
+      setAutoRestoredDate(null);
+    }, 8000);
+    return () => window.clearTimeout(id);
+  }, [autoRestoredDate]);
 
   useEffect(() => {
     return subscribePersistenceStatus((st) => {
@@ -356,7 +405,7 @@ function App() {
       initDatabase()
         .then(async () => {
           if (!active) return;
-          await reloadData();
+          const loadedSettings = await reloadData();
           if (!active) return;
           const bootStart =
             (window as unknown as { __BOOT_DIAG__?: { startTime?: number } }).__BOOT_DIAG__?.startTime ||
@@ -372,6 +421,10 @@ function App() {
             void requestStoragePersistence().catch(() => {});
           }
           setDismissedBannerMsg(null);
+          appUpdater.confirmSuccessfulBoot({
+            autoUpdateEnabled: loadedSettings.autoUpdateEnabled,
+            lastCheckAt: loadedSettings.lastUpdateCheckAt,
+          });
           markBootDone();
           hideBootSplash();
           setIsReady(true);
@@ -722,168 +775,81 @@ function App() {
     }
   };
 
-  const handleCopyCrashReport = async () => {
-    const report = getPreviousCrashReportText();
-    const ok = await copyTextWithFallback(report);
-    if (ok) {
-      setCopiedCrashReport(true);
-      window.setTimeout(() => setCopiedCrashReport(false), 3000);
-    } else {
-      setShowPrevCrashReport(true);
-    }
-  };
-
-  const handleDismissPrevCrash = () => {
+  const handleDismissPrevCrash = useCallback(() => {
     dismissPreviousBootFailure();
     setShowPrevCrashBanner(false);
-    setShowPrevCrashReport(false);
-  };
+  }, []);
+
+  const handleApplyUpdateNow = useCallback(() => {
+    void appUpdater.applyUpdateNow();
+  }, []);
+
+  const handleDismissRollback = useCallback(() => {
+    appUpdater.dismissRollbackNotice();
+  }, []);
+
+  const handleDismissAutoRestored = useCallback(() => {
+    clearAutoRestoredBackupDate();
+    setAutoRestoredDate(null);
+  }, []);
 
   const persistenceErrorMessage =
-    !isSamplePreviewMode && persistenceStatus.allFailed
+    !isSamplePreviewMode &&
+    persistenceStatus.allFailed &&
+    dismissedBannerMsg !== (persistenceStatus.lastError || 'Falha ao gravar no IndexedDB e no localStorage.')
       ? persistenceStatus.lastError || 'Falha ao gravar no IndexedDB e no localStorage.'
       : null;
 
-  const showPersistenceWarning =
-    Boolean(persistenceErrorMessage) && dismissedBannerMsg !== persistenceErrorMessage;
+  const stripAlerts = useMemo(
+    () =>
+      buildOrderedStripAlerts({
+        parts: partsWithStats,
+        persistenceErrorMessage,
+        retryingPersist,
+        onRetryPersist: () => {
+          void handleRetryPersistNow();
+        },
+        onDismissPersist: () => setDismissedBannerMsg(persistenceErrorMessage),
+        updateState,
+        onApplyUpdateNow: handleApplyUpdateNow,
+        onDismissRollback: handleDismissRollback,
+        showPrevCrashBanner,
+        onDismissPrevCrash: handleDismissPrevCrash,
+        clockSnapshot,
+        dismissedClockBanner,
+        onRefreshClock: () => clockSync.refreshNow(),
+        onDismissClock: () => setDismissedClockBanner(true),
+        autoRestoredDate,
+        onDismissAutoRestored: handleDismissAutoRestored,
+        isSamplePreviewMode,
+        onExitSampleMode: exitSamplePreviewMode,
+        onRenewPart: (partId) => {
+          void handleRenewPart(partId);
+        },
+        onGoToParts: () => setCurrentTab('parts'),
+      }),
+    [
+      partsWithStats,
+      persistenceErrorMessage,
+      retryingPersist,
+      updateState,
+      handleApplyUpdateNow,
+      handleDismissRollback,
+      showPrevCrashBanner,
+      handleDismissPrevCrash,
+      clockSnapshot,
+      dismissedClockBanner,
+      autoRestoredDate,
+      handleDismissAutoRestored,
+      isSamplePreviewMode,
+      exitSamplePreviewMode,
+    ]
+  );
 
-  const sampleModeBannerNode = isSamplePreviewMode ? (
-    <div className="mb-3 cockpit-alert-warn rounded-2xl p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between space-y-2.5 sm:space-y-0 sm:space-x-3">
-      <div className="min-w-0">
-        <h2 className="text-sm sm:text-base font-black uppercase">
-          Modo exemplo — dados não serão salvos
-        </h2>
-        <p className="text-xs sm:text-sm font-bold opacity-95 mt-0.5">
-          As alterações feitas aqui não são gravadas no banco local do aparelho.
-        </p>
-      </div>
-      <button
-        type="button"
-        onClick={exitSamplePreviewMode}
-        className="min-h-[44px] px-4 rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] font-black text-xs sm:text-sm shrink-0"
-      >
-        Sair do modo exemplo
-      </button>
-    </div>
-  ) : null;
-
-  const persistenceWarningBannerNode = showPersistenceWarning ? (
-    <div className="mb-3 cockpit-alert-warn rounded-2xl p-3.5 sm:p-4 flex flex-col space-y-2.5">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between space-y-2.5 sm:space-y-0 sm:space-x-3">
-        <div className="min-w-0">
-          <h2 className="text-sm sm:text-base font-black uppercase">
-            Não foi possível salvar os dados neste aparelho
-          </h2>
-          <p className="text-xs sm:text-sm font-bold opacity-95 mt-0.5 break-words">
-            {persistenceErrorMessage}
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center cockpit-wrap-2 shrink-0">
-          <button
-            type="button"
-            disabled={retryingPersist}
-            onClick={handleRetryPersistNow}
-            className="min-h-[44px] px-4 rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] font-black text-xs sm:text-sm disabled:opacity-60"
-          >
-            {retryingPersist ? 'Tentando…' : 'Tentar novamente'}
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowDetails((prev) => !prev)}
-            className="cockpit-btn-secondary min-h-[44px] px-4 rounded-xl font-black text-xs sm:text-sm"
-          >
-            {showDetails ? 'Ocultar detalhes' : 'Ver detalhes'}
-          </button>
-          <button
-            type="button"
-            onClick={() => setDismissedBannerMsg(persistenceErrorMessage)}
-            className="min-h-[44px] px-3 rounded-xl bg-black/25 hover:bg-black/40 font-black text-xs sm:text-sm uppercase"
-          >
-            Fechar
-          </button>
-        </div>
-      </div>
-      {showDetails && (
-        <pre className="p-3 rounded-xl bg-black/50 text-slate-100 text-xs font-mono whitespace-pre-wrap break-words max-h-48 overflow-auto border border-white/15">
-          {getDiagnosticText(persistenceErrorMessage || undefined)}
-        </pre>
-      )}
-    </div>
-  ) : null;
-
-  const prevCrashBannerNode = showPrevCrashBanner ? (
-    <div className="mb-3 cockpit-alert-warn rounded-2xl p-4 flex flex-col space-y-3">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between space-y-3 sm:space-y-0 sm:space-x-3">
-        <div>
-          <h2 className="text-base sm:text-lg font-black uppercase">
-            O app não abriu corretamente da última vez
-          </h2>
-          <p className="text-xs sm:text-sm font-bold opacity-90 mt-0.5">
-            As etapas e avisos da abertura anterior foram salvos para ajudar a identificar o problema.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center cockpit-wrap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => setShowPrevCrashReport((v) => !v)}
-            className="cockpit-btn-secondary min-h-[46px] px-4 rounded-xl font-black text-sm"
-          >
-            {showPrevCrashReport ? 'Ocultar relatório' : 'Ver relatório'}
-          </button>
-          <button
-            type="button"
-            onClick={handleCopyCrashReport}
-            className="min-h-[46px] px-4 rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] font-black text-sm"
-          >
-            {copiedCrashReport ? 'Relatório copiado!' : 'Copiar relatório'}
-          </button>
-          <button
-            type="button"
-            onClick={handleDismissPrevCrash}
-            className="min-h-[46px] px-3 rounded-xl bg-black/25 hover:bg-black/40 font-black text-xs sm:text-sm uppercase"
-          >
-            Fechar
-          </button>
-        </div>
-      </div>
-      {showPrevCrashReport && (
-        <pre className="p-3 rounded-xl bg-black/50 text-slate-100 text-xs font-mono whitespace-pre-wrap break-words max-h-48 overflow-auto border border-white/15">
-          {getPreviousCrashReportText()}
-        </pre>
-      )}
-    </div>
-  ) : null;
-
-  const clockResetBannerNode =
-    clockSnapshot.isSystemClockReset && !dismissedClockBanner ? (
-      <div className="mb-3 cockpit-alert-warn rounded-2xl p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between space-y-2.5 sm:space-y-0 sm:space-x-3">
-        <div className="min-w-0">
-          <h2 className="text-sm sm:text-base font-black uppercase">
-            Relógio da central zerado (aguardando internet ou GPS) — usando referência{' '}
-            {clockSnapshot.dateText}
-          </h2>
-          <p className="text-xs sm:text-sm font-bold opacity-95 mt-0.5">
-            O Android marcou {clockSnapshot.systemDateText}. Assim que conectar à internet ou receber sinal de GPS, o cálculo de vencimento das peças será atualizado sozinho.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center cockpit-wrap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => clockSync.refreshNow()}
-            className="min-h-[44px] px-4 rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] font-black text-xs sm:text-sm"
-          >
-            Atualizar hora
-          </button>
-          <button
-            type="button"
-            onClick={() => setDismissedClockBanner(true)}
-            className="min-h-[44px] px-3 rounded-xl bg-black/25 hover:bg-black/40 font-black text-xs sm:text-sm uppercase"
-          >
-            Fechar
-          </button>
-        </div>
-      </div>
-    ) : null;
+  const systemAlertsOnly = useMemo(
+    () => stripAlerts.filter((item) => item.kind === 'system'),
+    [stripAlerts]
+  );
 
   if (outdatedWebView.outdated && !bypassOldWebView) {
     return (
@@ -966,14 +932,10 @@ function App() {
         className="cockpit-screen-min-h w-full cockpit-text-primary font-sans"
         style={{ paddingTop: 'env(safe-area-inset-top, 0px)' }}
       >
-        {sampleModeBannerNode && (
-          <div className="max-w-4xl mx-auto px-4 pt-4">{sampleModeBannerNode}</div>
-        )}
-        {persistenceWarningBannerNode && (
-          <div className="max-w-4xl mx-auto px-4 pt-4">{persistenceWarningBannerNode}</div>
-        )}
-        {prevCrashBannerNode && (
-          <div className="max-w-4xl mx-auto px-4 pt-4">{prevCrashBannerNode}</div>
+        {systemAlertsOnly.length > 0 && (
+          <div className="max-w-4xl mx-auto px-4 pt-4">
+            <AlertStrip alerts={systemAlertsOnly} onGoToParts={() => {}} />
+          </div>
         )}
         <ChunkErrorBoundary fallbackLabel="Não foi possível abrir o cadastro inicial">
           <Suspense fallback={<ViewFallback />}>
@@ -1018,25 +980,9 @@ function App() {
           currentTab === 'home' ? 'cockpit-main-home' : ''
         }`}
       >
-        {sampleModeBannerNode}
-        {persistenceWarningBannerNode}
-        {prevCrashBannerNode}
-        {clockResetBannerNode}
-        {autoRestoredDate && (
-          <div className="mb-3 cockpit-alert-ok rounded-2xl px-4 py-3 flex items-center justify-between space-x-3">
-            <span className="font-black text-sm sm:text-base">
-              Dados restaurados do backup de {autoRestoredDate}
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                clearAutoRestoredBackupDate();
-                setAutoRestoredDate(null);
-              }}
-              className="text-xs sm:text-sm uppercase font-black px-3 py-1.5 rounded-xl bg-black/25 hover:bg-black/40 shrink-0"
-            >
-              Fechar
-            </button>
+        {currentTab !== 'home' && systemAlertsOnly.length > 0 && (
+          <div className="mb-3 max-w-5xl mx-auto w-full">
+            <AlertStrip alerts={systemAlertsOnly} onGoToParts={() => setCurrentTab('parts')} />
           </div>
         )}
         <ChunkErrorBoundary fallbackLabel="Não foi possível abrir esta aba agora">
@@ -1045,12 +991,12 @@ function App() {
               <HomeView
                 vehicle={activeVehicle}
                 parts={partsWithStats}
+                stripAlerts={stripAlerts}
                 gpsSnapshot={isSamplePreviewMode ? null : gpsSnapshot}
                 onOpenFuelModal={() => setIsFuelModalOpen(true)}
                 onOpenFuelLevelModal={() => setIsFuelLevelModalOpen(true)}
                 onOpenConsumptionModal={() => setIsConsumptionModalOpen(true)}
                 onOpenKmModal={() => setIsKmModalOpen(true)}
-                onRenewPart={handleRenewPart}
                 onGoToParts={() => setCurrentTab('parts')}
               />
             )}
@@ -1098,6 +1044,7 @@ function App() {
                 activeVehicle={activeVehicle}
                 gpsSnapshot={isSamplePreviewMode ? null : gpsSnapshot}
                 clockSnapshot={clockSnapshot}
+                updateState={updateState}
                 onEnsureGpsTracker={() => ensureGpsTracker(activeVehicle.id)}
                 onThemeChange={handleThemeChange}
                 onBgStyleChange={handleBgStyleChange}
@@ -1131,8 +1078,6 @@ function App() {
               initialValue={20}
               unit="Litros"
               allowDecimals={true}
-              quickAddOptions={[10, 20, 30]}
-              maxLimit={Math.max(0, activeVehicle.tank_capacity - activeVehicle.fuel_level)}
               onConfirm={handleConfirmFuel}
               onClose={() => setIsFuelModalOpen(false)}
             />
@@ -1146,7 +1091,6 @@ function App() {
               initialValue={activeVehicle.current_km}
               unit="km"
               allowDecimals={false}
-              quickAddOptions={[100, 500, 1000]}
               deductFuelOption={{
                 currentKm: activeVehicle.current_km,
                 fuelLevel: activeVehicle.fuel_level,
@@ -1165,8 +1109,6 @@ function App() {
               initialValue={activeVehicle.fuel_level}
               unit="Litros"
               allowDecimals={true}
-              quickAddOptions={[-10, -5, 5, 10]}
-              maxLimit={activeVehicle.tank_capacity}
               onConfirm={handleConfirmFuelLevel}
               onClose={() => setIsFuelLevelModalOpen(false)}
             />

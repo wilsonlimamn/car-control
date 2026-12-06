@@ -43,11 +43,11 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
           >
             <AlertTriangle size={32} />
           </div>
-          <div>
-            <h3 id="confirm-modal-title" className="text-xl font-bold tracking-tight cockpit-text-primary">
+          <div className="min-w-0 flex-1">
+            <h3 id="confirm-modal-title" className="text-xl font-bold tracking-tight cockpit-text-primary break-words">
               {title}
             </h3>
-            <p id="confirm-modal-desc" className="text-base cockpit-text-secondary mt-2 leading-relaxed">
+            <p id="confirm-modal-desc" className="text-base cockpit-text-secondary mt-2 leading-relaxed break-words">
               {message}
             </p>
           </div>

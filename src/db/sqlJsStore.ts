@@ -23,7 +23,7 @@ import {
   readSavedStorageMeta,
   saveSqliteBytesWithFallback,
 } from './legacyIndexedDb';
-import { runMigrationsWithBackup } from './migrations';
+import { LATEST_SCHEMA_VERSION, runMigrationsWithBackup } from './migrations';
 import {
   buildSampleDataset,
   DEFAULT_PARTS_TEMPLATE,
@@ -1074,6 +1074,11 @@ export class SqlJsStore implements DataStore {
       db.run("INSERT INTO settings (key, value) VALUES ('bgStyle', 'gradient')");
       db.run("INSERT INTO settings (key, value) VALUES ('gpsEnabled', '0')");
       db.run("INSERT INTO settings (key, value) VALUES ('gpsCalibrationFactor', '1.0')");
+      db.run("INSERT INTO settings (key, value) VALUES ('autoUpdateEnabled', '1')");
+      db.run("INSERT INTO settings (key, value) VALUES ('lastUpdateCheckAt', '')");
+      db.run("INSERT OR REPLACE INTO settings (key, value) VALUES ('schema_version', ?)", [
+        String(LATEST_SCHEMA_VERSION),
+      ]);
       db.run('COMMIT');
     } catch (err) {
       db.run('ROLLBACK');

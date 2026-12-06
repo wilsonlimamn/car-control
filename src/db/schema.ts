@@ -134,6 +134,13 @@ export function normalizeSettingsMap(map: Record<string, string>): AppSettings {
   const parsedLastVeh = map.gpsLastKmVehicleId ? Number(map.gpsLastKmVehicleId) : NaN;
   const gpsLastKmVehicleId = Number.isFinite(parsedLastVeh) && parsedLastVeh > 0 ? parsedLastVeh : null;
 
+  const autoUpdateEnabled =
+    map.autoUpdateEnabled !== '0' && map.autoUpdateEnabled !== 'false';
+  const lastUpdateCheckAt =
+    map.lastUpdateCheckAt && map.lastUpdateCheckAt.trim() ? map.lastUpdateCheckAt.trim() : null;
+  const parsedSchema = map.schema_version ? Number(map.schema_version) : NaN;
+  const schemaVersion = Number.isFinite(parsedSchema) && parsedSchema > 0 ? parsedSchema : undefined;
+
   return {
     theme,
     bgStyle,
@@ -142,6 +149,9 @@ export function normalizeSettingsMap(map: Record<string, string>): AppSettings {
     gpsCalibrationFactor,
     gpsLastKmAt,
     gpsLastKmVehicleId,
+    autoUpdateEnabled,
+    lastUpdateCheckAt,
+    schemaVersion,
   };
 }
 

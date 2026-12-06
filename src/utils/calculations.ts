@@ -7,7 +7,7 @@ const MS_PER_DAY = 1000 * 60 * 60 * 24;
  * Safely parse ISO date string (YYYY-MM-DD) avoiding timezone shifts
  */
 export function parseIsoDate(dateStr: string): Date {
-  if (!dateStr) return new Date(clockSync.getEffectiveNowMs());
+  if (!dateStr || typeof dateStr !== 'string') return new Date(clockSync.getEffectiveNowMs());
   const parts = dateStr.split('-');
   if (parts.length === 3) {
     const y = parseInt(parts[0], 10);
@@ -296,6 +296,26 @@ export function formatDate(isoStr: string): string {
   const parts = isoStr.split('-');
   if (parts.length === 3) {
     return `${parts[2]}/${parts[1]}/${parts[0]}`;
+  }
+  return isoStr;
+}
+
+/**
+ * Format ISO date string YYYY-MM-DD (or full ISO timestamp) to short DD/MM/YY (dd/mm/aa)
+ */
+export function formatShortDate(isoStr: string): string {
+  if (!isoStr || typeof isoStr !== 'string') return '--/--/--';
+  const trimmed = isoStr.trim();
+  const dateOnlyMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (dateOnlyMatch) {
+    return `${dateOnlyMatch[3]}/${dateOnlyMatch[2]}/${dateOnlyMatch[1].slice(-2)}`;
+  }
+  const parsed = new Date(trimmed);
+  if (!Number.isNaN(parsed.getTime())) {
+    const dd = String(parsed.getDate()).padStart(2, '0');
+    const mm = String(parsed.getMonth() + 1).padStart(2, '0');
+    const yy = String(parsed.getFullYear()).slice(-2);
+    return `${dd}/${mm}/${yy}`;
   }
   return isoStr;
 }

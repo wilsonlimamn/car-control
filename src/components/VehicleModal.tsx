@@ -60,17 +60,17 @@ export const VehicleModal: React.FC<VehicleModalProps> = ({
       aria-labelledby="vehicle-modal-title"
       className="fixed top-0 right-0 bottom-0 left-0 z-50 flex items-center justify-center p-4 bg-black/80 animate-in fade-in duration-150"
     >
-      <div className="cockpit-modal w-full max-w-lg rounded-3xl p-6 shadow-2xl flex flex-col space-y-5 max-h-[92vh] overflow-y-auto">
-        <div className="flex items-center justify-between space-x-3 pb-2 border-b cockpit-divider">
-          <div className="flex items-center space-x-3 min-w-0">
+      <div className="cockpit-modal w-full max-w-lg rounded-3xl p-6 shadow-2xl flex flex-col space-y-5 max-h-[92vh] overflow-y-auto min-w-0">
+        <div className="flex items-center justify-between space-x-3 pb-2 border-b cockpit-divider min-w-0">
+          <div className="flex items-center space-x-3 min-w-0 flex-1">
             <div className="w-12 h-12 rounded-2xl bg-accent/15 border border-accent/30 text-[var(--accent-text)] flex items-center justify-center shrink-0">
               <Car size={26} />
             </div>
-            <div>
-              <h3 id="vehicle-modal-title" className="text-xl font-bold tracking-tight cockpit-text-primary">
+            <div className="min-w-0 flex-1">
+              <h3 id="vehicle-modal-title" className="text-xl font-bold tracking-tight cockpit-text-primary truncate">
                 {isEditing ? 'Editar Veículo' : 'Adicionar Veículo'}
               </h3>
-              <p className="text-sm cockpit-text-muted">
+              <p className="text-[14px] cockpit-text-muted truncate">
                 {isEditing ? 'Altere o nome, placa ou dados do carro' : 'Cadastre um novo carro no painel'}
               </p>
             </div>
@@ -85,9 +85,9 @@ export const VehicleModal: React.FC<VehicleModalProps> = ({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="flex flex-col space-y-4">
+        <form onSubmit={handleSubmit} className="flex flex-col space-y-4 min-w-0">
           <div>
-            <label className="block text-sm font-semibold cockpit-text-secondary mb-1.5">
+            <label className="block text-[14px] font-semibold cockpit-text-secondary mb-1.5">
               Modelo / Nome do Carro *
             </label>
             <input
@@ -101,8 +101,8 @@ export const VehicleModal: React.FC<VehicleModalProps> = ({
           </div>
 
           <div className="cockpit-2col-grid">
-            <div>
-              <label className="block text-sm font-semibold cockpit-text-secondary mb-1.5">
+            <div className="min-w-0">
+              <label className="block text-[14px] font-semibold cockpit-text-secondary mb-1.5">
                 Placa
               </label>
               <input
@@ -113,8 +113,8 @@ export const VehicleModal: React.FC<VehicleModalProps> = ({
                 className="cockpit-input w-full h-14 px-4 rounded-2xl focus:border-[var(--accent)] focus:outline-none text-lg font-mono-numbers uppercase"
               />
             </div>
-            <div>
-              <label className="block text-sm font-semibold cockpit-text-secondary mb-1.5">
+            <div className="min-w-0">
+              <label className="block text-[14px] font-semibold cockpit-text-secondary mb-1.5">
                 Odômetro Atual (km) *
               </label>
               <input
@@ -129,8 +129,8 @@ export const VehicleModal: React.FC<VehicleModalProps> = ({
           </div>
 
           <div className="cockpit-2col-grid">
-            <div>
-              <label className="block text-sm font-semibold cockpit-text-secondary mb-1.5">
+            <div className="min-w-0">
+              <label className="block text-[14px] font-semibold cockpit-text-secondary mb-1.5">
                 Tanque (Litros) *
               </label>
               <input
@@ -145,8 +145,8 @@ export const VehicleModal: React.FC<VehicleModalProps> = ({
                 className="cockpit-input w-full h-14 px-4 rounded-2xl focus:border-[var(--accent)] focus:outline-none text-lg font-mono-numbers font-bold"
               />
             </div>
-            <div>
-              <label className="block text-sm font-semibold cockpit-text-secondary mb-1.5">
+            <div className="min-w-0">
+              <label className="block text-[14px] font-semibold cockpit-text-secondary mb-1.5">
                 Consumo Médio (km/L) *
               </label>
               <input
@@ -176,7 +176,7 @@ export const VehicleModal: React.FC<VehicleModalProps> = ({
               className="h-16 rounded-2xl bg-[var(--accent)] hover:brightness-110 active:scale-98 text-[var(--accent-fg)] font-extrabold text-base shadow-[0_0_20px_rgba(var(--accent-rgb),0.4)] flex items-center justify-center space-x-2 transition-all"
             >
               <Check size={24} strokeWidth={3} />
-              <span>{isEditing ? 'Salvar Alterações' : 'Salvar Carro'}</span>
+              <span>Salvar</span>
             </button>
           </div>
         </form>

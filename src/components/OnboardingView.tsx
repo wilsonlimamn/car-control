@@ -71,12 +71,12 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
         className="cockpit-card w-full max-w-4xl rounded-3xl p-5 sm:p-7 flex flex-col space-y-5"
       >
         {/* Header */}
-        <div className="flex flex-wrap items-center justify-between cockpit-wrap-3 pb-3 border-b cockpit-divider">
-          <div className="flex items-center space-x-3.5">
+        <div className="flex flex-wrap items-center justify-between cockpit-wrap-3 pb-3 border-b cockpit-divider min-w-0">
+          <div className="flex items-center space-x-3.5 min-w-0">
             <div className="w-14 h-14 rounded-2xl bg-accent/20 border-2 border-[var(--accent-border)] text-[var(--accent-text)] flex items-center justify-center shrink-0">
               <Car size={32} />
             </div>
-            <div>
+            <div className="min-w-0">
               <h1 className="text-2xl sm:text-3xl font-black tracking-tight cockpit-text-primary uppercase leading-none">
                 Configurar Veículo Inicial
               </h1>

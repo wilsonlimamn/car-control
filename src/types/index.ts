@@ -71,4 +71,7 @@ export interface AppSettings {
   gpsCalibrationFactor: number;
   gpsLastKmAt?: string | null;
   gpsLastKmVehicleId?: number | null;
+  autoUpdateEnabled: boolean;
+  lastUpdateCheckAt?: string | null;
+  schemaVersion?: number;
 }

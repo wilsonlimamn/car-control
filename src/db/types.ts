@@ -15,7 +15,10 @@ export type AppSettingKey =
   | 'gpsEnabled'
   | 'gpsCalibrationFactor'
   | 'gpsLastKmAt'
-  | 'gpsLastKmVehicleId';
+  | 'gpsLastKmVehicleId'
+  | 'autoUpdateEnabled'
+  | 'lastUpdateCheckAt'
+  | 'schema_version';
 
 export type StoreEngineName = 'sql.js';
 export type StorageBackendType = 'indexeddb' | 'localstorage' | 'none';

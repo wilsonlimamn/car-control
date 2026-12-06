@@ -167,6 +167,8 @@
         var LS_EVENTS_KEY = 'car_control_boot_events_v1';
         var LS_STATE_KEY = 'car_control_boot_state_v1';
         var LS_ENGINE_KEY = 'car_control_sql_engine_v1';
+        var LS_UPDATE_TX_KEY = 'car_control_update_tx_v1';
+        var LS_UPDATE_ROLLBACK_KEY = 'car_control_update_rollback_v1';
         var MAX_EVENTS = 100;
         var now = Date.now();
         var sessionId = String(now) + '-' + Math.floor(Math.random() * 10000);
@@ -174,6 +176,67 @@
         var persistedEvents = [];
         var previousBootFailed = false;
         var previousBootState = null;
+
+        function performUpdateRollback(txObj) {
+          try {
+            localStorage.setItem(
+              LS_UPDATE_ROLLBACK_KEY,
+              JSON.stringify({
+                fromVersion: (txObj && txObj.fromVersion) || 'anterior',
+                failedVersion: (txObj && txObj.toVersion) || 'nova',
+                atMs: Date.now()
+              })
+            );
+            localStorage.removeItem(LS_UPDATE_TX_KEY);
+          } catch (e) {}
+
+          try {
+            var alreadyReloaded = false;
+            try {
+              alreadyReloaded = sessionStorage.getItem('car_control_rollback_reloaded_v1') === '1';
+            } catch (e) {}
+
+            var tasks = [];
+            if (typeof navigator !== 'undefined' && navigator.serviceWorker && typeof navigator.serviceWorker.getRegistrations === 'function') {
+              tasks.push(
+                navigator.serviceWorker.getRegistrations().then(function (regs) {
+                  var unregs = [];
+                  for (var ri = 0; ri < regs.length; ri++) {
+                    unregs.push(regs[ri].unregister());
+                  }
+                  return Promise.all(unregs);
+                })
+              );
+            }
+            if (typeof caches !== 'undefined' && typeof caches.keys === 'function') {
+              tasks.push(
+                caches.keys().then(function (names) {
+                  var dels = [];
+                  for (var ci = 0; ci < names.length; ci++) {
+                    dels.push(caches.delete(names[ci]));
+                  }
+                  return Promise.all(dels);
+                })
+              );
+            }
+
+            if (tasks.length > 0 && !alreadyReloaded) {
+              try {
+                sessionStorage.setItem('car_control_rollback_reloaded_v1', '1');
+              } catch (e) {}
+              Promise.all(tasks).then(
+                function () {
+                  window.location.reload();
+                },
+                function () {
+                  window.location.reload();
+                }
+              );
+              return true;
+            }
+          } catch (e) {}
+          return false;
+        }
 
         try {
           var rawEv = localStorage.getItem(LS_EVENTS_KEY);
@@ -190,6 +253,27 @@
               previousBootFailed = true;
             }
           }
+
+          var rawTx = localStorage.getItem(LS_UPDATE_TX_KEY);
+          if (rawTx) {
+            var tx = JSON.parse(rawTx);
+            if (tx && tx.phase === 'applying') {
+              tx.phase = 'booting';
+              tx.crashCount = 0;
+              localStorage.setItem(LS_UPDATE_TX_KEY, JSON.stringify(tx));
+            } else if (tx && tx.phase === 'booting' && previousBootFailed) {
+              tx.crashCount = (tx.crashCount || 0) + 1;
+              if (tx.crashCount >= 2) {
+                previousBootFailed = false;
+                if (performUpdateRollback(tx)) {
+                  return;
+                }
+              } else {
+                localStorage.setItem(LS_UPDATE_TX_KEY, JSON.stringify(tx));
+              }
+            }
+          }
+
           localStorage.setItem(
             LS_STATE_KEY,
             JSON.stringify({
@@ -355,6 +439,26 @@
           setFatalError: function (msg) {
             diag.fatalError = msg;
             diag.recordError(msg);
+            try {
+              var rawTxFatal = localStorage.getItem(LS_UPDATE_TX_KEY);
+              if (rawTxFatal) {
+                var txFatal = JSON.parse(rawTxFatal);
+                if (txFatal && (txFatal.phase === 'booting' || txFatal.phase === 'applying')) {
+                  txFatal.crashCount = (txFatal.crashCount || 0) + 1;
+                  if (txFatal.crashCount >= 2) {
+                    if (performUpdateRollback(txFatal)) {
+                      return;
+                    }
+                  } else {
+                    localStorage.setItem(LS_UPDATE_TX_KEY, JSON.stringify(txFatal));
+                    setTimeout(function () {
+                      window.location.reload();
+                    }, 900);
+                    return;
+                  }
+                }
+              }
+            } catch (e) {}
             var splash = document.getElementById('app-boot-splash');
             var box = document.getElementById('boot-error-box');
             var actions = document.getElementById('boot-actions');

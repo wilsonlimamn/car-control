@@ -233,6 +233,8 @@ export function buildAdditiveSchemaSql(db: Database): string {
     INSERT OR IGNORE INTO settings (key, value) VALUES ('bgStyle', 'gradient');
     INSERT OR IGNORE INTO settings (key, value) VALUES ('gpsEnabled', '0');
     INSERT OR IGNORE INTO settings (key, value) VALUES ('gpsCalibrationFactor', '1.0');
+    INSERT OR IGNORE INTO settings (key, value) VALUES ('autoUpdateEnabled', '1');
+    INSERT OR IGNORE INTO settings (key, value) VALUES ('lastUpdateCheckAt', '');
   `);
 
   return statements.join('\n');
@@ -304,7 +306,35 @@ export const DB_MIGRATIONS: SqliteMigration[] = [
       return cols.has('interval_days') && cols.has('due_date');
     },
   },
+  {
+    version: 5,
+    name: '005_auto_update_and_schema_version',
+    sql: `
+      INSERT OR IGNORE INTO settings (key, value) VALUES ('autoUpdateEnabled', '1');
+      INSERT OR IGNORE INTO settings (key, value) VALUES ('lastUpdateCheckAt', '');
+      INSERT OR REPLACE INTO settings (key, value) VALUES ('schema_version', '5');
+      PRAGMA user_version = 5;
+    `,
+    isEquivalent: (db, existingTables) => {
+      if (!existingTables.has('settings')) return false;
+      const stmt = db.prepare(
+        "SELECT value FROM settings WHERE key = 'schema_version' LIMIT 1"
+      );
+      try {
+        if (!stmt.step()) return false;
+        const row = stmt.getAsObject() as { value?: string };
+        return Number(row.value) >= 5;
+      } finally {
+        stmt.free();
+      }
+    },
+  },
 ];
+
+export const LATEST_SCHEMA_VERSION = DB_MIGRATIONS.reduce(
+  (max, m) => Math.max(max, m.version),
+  1
+);
 
 export interface MigrationPlan {
   existingTables: Set<string>;
@@ -505,6 +535,13 @@ export function runMigrations(
       throw err;
     }
   }
+
+  const latestApplied = plan.targetVersion;
+  db.run('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', [
+    'schema_version',
+    String(latestApplied),
+  ]);
+  db.run(`PRAGMA user_version = ${Math.max(1, Math.floor(latestApplied))};`);
 
   return {
     changed,

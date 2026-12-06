@@ -17,6 +17,8 @@ import {
   setBootFatalError,
 } from './utils/diagnostics';
 
+import { appUpdater } from './utils/appUpdater';
+
 recordBootStep('JS inicializado');
 detectAndApplyLowPerfMode();
 
@@ -32,8 +34,44 @@ const isCapacitorNative = Boolean(
 );
 
 if (!isCapacitorNative && typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+  if (import.meta.env.DEV) {
+    const activeCtrlUrl = navigator.serviceWorker.controller?.scriptURL || '';
+    navigator.serviceWorker
+      .getRegistrations()
+      .then(async (regs) => {
+        let removedDevSw = false;
+        for (const reg of regs) {
+          const scriptUrl =
+            reg.active?.scriptURL || reg.waiting?.scriptURL || reg.installing?.scriptURL || '';
+          if (scriptUrl.includes('dev-sw.js')) {
+            await reg.unregister();
+            removedDevSw = true;
+          }
+        }
+        if ((removedDevSw || activeCtrlUrl.includes('dev-sw.js')) && typeof sessionStorage !== 'undefined') {
+          if (!sessionStorage.getItem('car_control_dev_sw_cleared')) {
+            sessionStorage.setItem('car_control_dev_sw_cleared', '1');
+            window.location.reload();
+          }
+        }
+      })
+      .catch(() => {});
+  }
   try {
-    registerSW({ immediate: true });
+    let swRegRef: ServiceWorkerRegistration | undefined;
+    const updateSW = registerSW({
+      immediate: true,
+      onNeedRefresh() {
+        appUpdater.notifySwWaiting(swRegRef);
+      },
+      onRegisteredSW(_swUrl, registration) {
+        swRegRef = registration;
+        if (registration) {
+          appUpdater.registerServiceWorkerBridge(updateSW, registration);
+        }
+      },
+    });
+    appUpdater.registerServiceWorkerBridge(updateSW);
   } catch (err) {
     console.warn('SW registration skipped:', err);
   }
