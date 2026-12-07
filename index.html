@@ -569,6 +569,19 @@
           if (window.performance && performance.memory) {
             memParts.push('Heap JS: ' + Math.round(performance.memory.usedJSHeapSize / 1048576) + ' / ' + Math.round(performance.memory.jsHeapSizeLimit / 1048576) + ' MB');
           }
+          function formatBackupDiagLine(label, rec) {
+            if (!rec) return '  ' + label + ': nenhum registro ainda';
+            var st = rec.status === 'ok' ? 'OK' : 'ERRO';
+            var out = '  ' + label + ': ' + (rec.atIso || '') + ' | ' + st + ' | etapa="' + (rec.stage || '') + '"';
+            if (rec.detail) out += ' | ' + rec.detail;
+            if (rec.error) out += ' | erro="' + rec.error + '"';
+            return out;
+          }
+          var backupDiag = {};
+          try {
+            var rawBd = localStorage.getItem('car_control_backup_diag_v1');
+            if (rawBd) backupDiag = JSON.parse(rawBd) || {};
+          } catch (e) {}
           var lines = [
             'Navegador/WebView: ' + chromeVer,
             'User-Agent: ' + ua,
@@ -576,6 +589,10 @@
             'IndexedDB: ' + idb,
             'Service Worker: ' + sw,
             'Memória: ' + (memParts.length ? memParts.join(' | ') : 'API não disponível'),
+            '',
+            'Backup e Restauração:',
+            formatBackupDiagLine('Último backup', backupDiag.lastBackupAttempt),
+            formatBackupDiagLine('Última restauração', backupDiag.lastRestoreAttempt),
             '',
             'Etapas:'
           ];

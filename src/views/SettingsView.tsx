@@ -21,6 +21,7 @@ import {
   Sliders,
   Activity,
   Clock,
+  FolderOpen,
 } from 'lucide-react';
 import type { GpsTestResult } from '../gps/gpsTracker';
 import type { GpsUiSnapshot } from '../gps/types';
@@ -36,23 +37,28 @@ import {
   getSettings,
   getTrips,
   isNativeCapacitorPlatform,
+  readBackupEntryBytes,
+  requestBackupFolderStoragePermission,
   requestStoragePersistence,
-  restoreLatestAutoBackup,
   restoreSqliteBinary,
   retryPersistDatabaseNow,
   resetToDefaults,
+  saveCsvReportToDeviceFolder,
   subscribePersistenceStatus,
-  triggerManualAutoBackupSnapshot,
+  triggerManualBackupNow,
   updateSetting,
+  validateBackupBinary,
 } from '../db/sqlite';
 import { base64ToUint8, uint8ToBase64 } from '../db/schema';
 import {
+  BACKUP_FOLDER_DISPLAY_PATH,
   getAutoBackupLocationLabel,
   type AutoBackupEntry,
+  type BackupFolderStatus,
 } from '../db/backupManager';
-import type { PersistenceStatus } from '../db/types';
-import { formatDecimal, formatShortDate } from '../utils/calculations';
-import { copyTextWithFallback } from '../utils/diagnostics';
+import type { BackupValidationSummary, PersistenceStatus } from '../db/types';
+import { formatDecimal, formatNumber, formatShortDate } from '../utils/calculations';
+import { copyTextWithFallback, getDiagnosticText } from '../utils/diagnostics';
 import {
   getLowPerfAutoCache,
   getLowPerfPreference,
@@ -175,13 +181,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [lastAutoBackup, setLastAutoBackup] = useState<AutoBackupEntry | null>(null);
   const [autoBackups, setAutoBackups] = useState<AutoBackupEntry[]>([]);
   const [preMigrationBackups, setPreMigrationBackups] = useState<AutoBackupEntry[]>([]);
-  const [restoringAutoBackup, setRestoringAutoBackup] = useState(false);
+  const [folderStatus, setFolderStatus] = useState<BackupFolderStatus | null>(null);
+  const [savingBackupNow, setSavingBackupNow] = useState(false);
+  const [scanningFolder, setScanningFolder] = useState(false);
   const [deletingPreMigId, setDeletingPreMigId] = useState<string | null>(null);
   const [dbStatus, setDbStatus] = useState<PersistenceStatus>(() => getPersistenceStatus());
   const [retryingSave, setRetryingSave] = useState(false);
   const [textBackupMode, setTextBackupMode] = useState<'none' | 'export' | 'import'>('none');
   const [textBackupValue, setTextBackupValue] = useState<string>('');
-  const [restoringText, setRestoringText] = useState(false);
+  const [validatingRestore, setValidatingRestore] = useState(false);
+  const [pendingRestore, setPendingRestore] = useState<{
+    bytes: Uint8Array;
+    sourceLabel: string;
+    summary: BackupValidationSummary;
+  } | null>(null);
+  const [applyingRestore, setApplyingRestore] = useState(false);
+  const [backupBanner, setBackupBanner] = useState<{ text: string; isError?: boolean } | null>(null);
+  const [showBackupDetails, setShowBackupDetails] = useState(false);
+  const [backupDetailsText, setBackupDetailsText] = useState('');
   const [lowPerfPref, setLowPerfPref] = useState<LowPerfPreference>(() => getLowPerfPreference());
   const [lowPerfActiveNow, setLowPerfActiveNow] = useState<boolean>(() => isLowPerfActive());
   const [lowPerfDetail, setLowPerfDetail] = useState<string>(
@@ -198,14 +215,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [gpsKmInput, setGpsKmInput] = useState<string>('');
   const [stretchAnchorM, setStretchAnchorM] = useState<number | null>(null);
 
-  const refreshAutoBackups = () => {
-    getAutoBackupStatus()
-      .then((res) => {
-        setLastAutoBackup(res.lastBackup);
-        setAutoBackups(res.backups);
-        setPreMigrationBackups(res.preMigrationBackups);
-      })
-      .catch(() => {});
+  const refreshAutoBackups = async (options?: {
+    scanFolder?: boolean;
+    requestPermissionIfFirstTime?: boolean;
+  }) => {
+    try {
+      const res = await getAutoBackupStatus(options);
+      setLastAutoBackup(res.lastBackup);
+      setAutoBackups(res.backups);
+      setPreMigrationBackups(res.preMigrationBackups);
+      setFolderStatus(res.folderStatus);
+      return res;
+    } catch {
+      return null;
+    }
   };
 
   const refreshTrips = (vehicleId: number) => {
@@ -222,7 +245,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setDbStatus(st);
     });
     checkStorage();
-    refreshAutoBackups();
+    void refreshAutoBackups({ scanFolder: true });
     refreshTrips(activeVehicle.id);
     getSettings()
       .then((st) => {
@@ -291,37 +314,67 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     },
   ];
 
-  // Backup SQLite export
-  const handleDownloadBackup = async () => {
-    try {
-      const bytes = await exportSqliteBinary();
-      const blob = new Blob([bytes as BlobPart], { type: 'application/x-sqlite3' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      const dateStr = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-      a.href = url;
-      a.download = `car_control_backup_${dateStr}.sqlite`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-      setStatusMsg({
-        text: isNativeCapacitorPlatform()
-          ? 'Download do .sqlite iniciado. Se o WebView não baixar arquivos, toque em "Copiar backup (texto)".'
-          : 'Backup SQLite baixado com sucesso!',
-      });
-    } catch (err) {
-      setStatusMsg({
-        text:
-          'Download direto indisponível (' +
-          (err as Error).message +
-          '). Use "Copiar backup (texto)" como alternativa.',
-        isError: true,
-      });
+  const showBackupStatus = (text: string, isError = false) => {
+    setBackupBanner({ text, isError });
+    setStatusMsg({ text, isError });
+    if (showBackupDetails) {
+      setBackupDetailsText(getDiagnosticText());
     }
   };
 
-  // Copy SQLite backup as text (Base64) for Android WebViews where file download fails
+  const prepareSafeRestoreFromBytes = async (
+    bytes: Uint8Array,
+    sourceLabel: string,
+    overrideDateText?: string
+  ) => {
+    setValidatingRestore(true);
+    try {
+      const validation = await validateBackupBinary(bytes, overrideDateText);
+      if (!validation.valid || !validation.summary) {
+        showBackupStatus(validation.error || 'Arquivo de backup inválido.', true);
+        return;
+      }
+      setPendingRestore({
+        bytes,
+        sourceLabel,
+        summary: validation.summary,
+      });
+    } catch (err) {
+      showBackupStatus('Falha ao validar backup: ' + ((err as Error)?.message || String(err)), true);
+    } finally {
+      setValidatingRestore(false);
+    }
+  };
+
+  const handleConfirmSafeRestore = async () => {
+    if (!pendingRestore || applyingRestore) return;
+    setApplyingRestore(true);
+    try {
+      await restoreSqliteBinary(pendingRestore.bytes, {
+        sourceLabel: pendingRestore.sourceLabel,
+        summaryText: pendingRestore.summary.summaryText,
+      });
+      setPendingRestore(null);
+      setTextBackupMode('none');
+      setTextBackupValue('');
+      await onReloadData();
+      showBackupStatus('Backup restaurado ✔');
+      if (typeof window !== 'undefined' && typeof window.location?.reload === 'function') {
+        window.location.reload();
+      }
+    } catch (err) {
+      setPendingRestore(null);
+      showBackupStatus(
+        'Não foi possível restaurar o backup (seus dados anteriores foram mantidos): ' +
+          ((err as Error)?.message || String(err)),
+        true
+      );
+    } finally {
+      setApplyingRestore(false);
+    }
+  };
+
+  // Copy SQLite backup code (Base64) for devices without folder/download access
   const handleCopyTextBackup = async () => {
     try {
       const bytes = await exportSqliteBinary();
@@ -330,38 +383,28 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setTextBackupMode('export');
       const copied = await copyTextWithFallback(b64);
       if (copied) {
-        setStatusMsg({ text: 'Backup em texto copiado! Guarde em local seguro ou envie para outro aparelho.' });
+        showBackupStatus('Código de backup copiado! Guarde em local seguro ou envie para outro aparelho.');
       } else {
-        setStatusMsg({
-          text: 'Backup em texto gerado abaixo. Selecione e copie manualmente caso o WebView bloqueie a cópia.',
-        });
+        showBackupStatus(
+          'Código de backup exibido abaixo. Selecione e copie manualmente caso o navegador bloqueie a cópia.'
+        );
       }
     } catch (err) {
-      setStatusMsg({ text: 'Erro ao gerar backup em texto: ' + (err as Error).message, isError: true });
+      showBackupStatus('Erro ao gerar código de backup: ' + (err as Error).message, true);
     }
   };
 
   const handleRestoreTextBackup = async () => {
     const raw = textBackupValue.trim();
     if (!raw) {
-      setStatusMsg({ text: 'Cole o texto do backup antes de restaurar.', isError: true });
+      showBackupStatus('Cole o código de backup antes de restaurar.', true);
       return;
     }
-    setRestoringText(true);
     try {
       const bytes = base64ToUint8(raw);
-      await restoreSqliteBinary(bytes);
-      setTextBackupMode('none');
-      setTextBackupValue('');
-      setStatusMsg({ text: 'Backup em texto restaurado com sucesso!' });
-      onReloadData();
-    } catch (err) {
-      setStatusMsg({
-        text: 'Texto de backup inválido: ' + (err as Error).message,
-        isError: true,
-      });
-    } finally {
-      setRestoringText(false);
+      await prepareSafeRestoreFromBytes(bytes, 'Código de backup');
+    } catch {
+      showBackupStatus('Código de backup inválido: o texto não está em Base64 válido.', true);
     }
   };
 
@@ -370,20 +413,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     try {
       const ok = await retryPersistDatabaseNow();
       if (ok) {
-        setStatusMsg({ text: 'Dados gravados com sucesso neste aparelho!' });
+        showBackupStatus('Dados gravados com sucesso neste aparelho!');
       } else {
         const latest = getPersistenceStatus();
-        setStatusMsg({
-          text: 'Falha ao gravar: ' + (latest.lastError || 'IndexedDB e localStorage indisponíveis.'),
-          isError: true,
-        });
+        showBackupStatus(
+          'Falha ao gravar: ' + (latest.lastError || 'IndexedDB e localStorage indisponíveis.'),
+          true
+        );
       }
     } finally {
       setRetryingSave(false);
     }
   };
 
-  // Restore SQLite import
+  // Secondary file picker restore
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -391,49 +434,60 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     try {
       const arrayBuffer = await file.arrayBuffer();
       const bytes = new Uint8Array(arrayBuffer);
-      await restoreSqliteBinary(bytes);
-      setStatusMsg({ text: 'Backup SQLite restaurado com sucesso!' });
-      onReloadData();
+      await prepareSafeRestoreFromBytes(bytes, `Arquivo: ${file.name}`);
     } catch (err) {
-      setStatusMsg({ text: 'Falha na validação do arquivo SQLite: ' + (err as Error).message, isError: true });
+      showBackupStatus('Falha ao ler o arquivo selecionado: ' + (err as Error).message, true);
     } finally {
       if (fileInputRef.current) fileInputRef.current.value = '';
     }
   };
 
-  // Export CSV Report (BOM UTF-8, separator ;)
+  // Export CSV Report (BOM UTF-8, separator ;) + write to folder if available
   const handleDownloadCsv = async () => {
     try {
       const parts = await getParts(activeVehicle.id);
       const history = await getHistory(activeVehicle.id);
       const csvContent = exportCsvReport(activeVehicle, parts, history);
+      const dateStr = new Date().toISOString().slice(0, 10);
+      const cleanVehicle = activeVehicle.name.toLowerCase().replace(/[^a-z0-9]+/gi, '_').replace(/^_+|_+$/g, '') || 'veiculo';
+      const fileName = `relatorio_manutencao_${cleanVehicle}_${dateStr}.csv`;
 
+      const folderRes = await saveCsvReportToDeviceFolder(fileName, csvContent);
+
+      let downloaded = false;
       try {
         const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
-        const dateStr = new Date().toISOString().slice(0, 10);
         a.href = url;
-        a.download = `relatorio_manutencao_${activeVehicle.name.toLowerCase().replace(/\s+/g, '_')}_${dateStr}.csv`;
+        a.download = fileName;
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
         window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-        setStatusMsg({
-          text: isNativeCapacitorPlatform()
-            ? 'Exportação CSV acionada. Se o WebView não baixar, use "Copiar backup (texto)".'
-            : 'Relatório CSV exportado com sucesso!',
-        });
-      } catch (downloadErr) {
+        downloaded = true;
+      } catch {
+        downloaded = false;
+      }
+
+      if (folderRes.saved && folderRes.path) {
+        showBackupStatus(`Relatório CSV salvo em: ${folderRes.path}`);
+      } else if (downloaded) {
+        showBackupStatus(
+          isNativeCapacitorPlatform()
+            ? 'Exportação CSV acionada. Se o WebView não baixar arquivos, use "Copiar código de backup".'
+            : 'Relatório CSV exportado com sucesso!'
+        );
+      } else {
         const copied = await copyTextWithFallback(csvContent);
         if (copied) {
-          setStatusMsg({ text: 'Download bloqueado no WebView; relatório CSV copiado para a área de transferência!' });
+          showBackupStatus('Download bloqueado no navegador; relatório CSV copiado para a área de transferência!');
         } else {
-          throw downloadErr;
+          throw new Error('Navegador bloqueou o download do CSV.');
         }
       }
     } catch (err) {
-      setStatusMsg({ text: 'Erro ao exportar CSV: ' + (err as Error).message, isError: true });
+      showBackupStatus('Erro ao exportar CSV: ' + (err as Error).message, true);
     }
   };
 
@@ -444,54 +498,89 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setStatusMsg({ text: 'Dados restaurados para os padrões originais com sucesso!' });
   };
 
-  const handleRestoreAutoBackup = async (backupId?: string) => {
-    setRestoringAutoBackup(true);
+  const handleRestoreFromEntry = async (entry: AutoBackupEntry) => {
+    setValidatingRestore(true);
     try {
-      const res = await restoreLatestAutoBackup(backupId);
-      if (res.restored && res.entry) {
-        setStatusMsg({ text: `Dados restaurados do backup de ${res.entry.dateText}` });
-        await onReloadData();
-        refreshAutoBackups();
-      } else {
-        setStatusMsg({ text: 'Nenhum backup automático encontrado neste aparelho.', isError: true });
+      const payload = await readBackupEntryBytes(entry);
+      if (!payload) {
+        showBackupStatus(`Não foi possível ler o backup "${entry.fileName}".`, true);
+        return;
       }
+      const originLabel = entry.origin === 'folder' ? 'Pasta do aparelho' : 'Backup interno';
+      await prepareSafeRestoreFromBytes(payload.bytes, originLabel, entry.dateText);
     } catch (err) {
-      setStatusMsg({
-        text: 'Falha ao restaurar backup automático: ' + (err as Error).message,
-        isError: true,
-      });
+      showBackupStatus(
+        'Falha ao preparar restauração: ' + ((err as Error)?.message || String(err)),
+        true
+      );
     } finally {
-      setRestoringAutoBackup(false);
+      setValidatingRestore(false);
     }
   };
 
-  const handleSaveAutoBackupNow = async () => {
+  const handleBackupNow = async () => {
+    setSavingBackupNow(true);
     try {
-      const entry = await triggerManualAutoBackupSnapshot();
-      refreshAutoBackups();
-      if (entry) {
-        setStatusMsg({ text: `Backup automático atualizado (${entry.dateTimeText}).` });
+      const res = await triggerManualBackupNow();
+      await refreshAutoBackups({ scanFolder: true });
+      if (res && res.entry) {
+        showBackupStatus(`Backup salvo em: ${res.savedLocationText} (${res.entry.dateTimeText})`);
+      } else {
+        showBackupStatus('Não foi possível gravar o backup agora.', true);
       }
     } catch (err) {
-      setStatusMsg({ text: 'Erro ao gravar backup automático: ' + (err as Error).message, isError: true });
+      showBackupStatus('Erro ao gravar backup: ' + ((err as Error)?.message || String(err)), true);
+    } finally {
+      setSavingBackupNow(false);
     }
+  };
+
+  const handleScanFolder = async () => {
+    setScanningFolder(true);
+    try {
+      const res = await refreshAutoBackups({
+        scanFolder: true,
+        requestPermissionIfFirstTime: true,
+      });
+      if (!res) {
+        showBackupStatus('Não foi possível consultar a pasta de backups.', true);
+        return;
+      }
+      const folderCount = res.backups.filter((b) => b.origin === 'folder').length;
+      if (!res.folderStatus.available) {
+        showBackupStatus(
+          res.folderStatus.unavailableMessage || 'Pasta do aparelho indisponível; usando backup interno.'
+        );
+      } else {
+        showBackupStatus(
+          folderCount > 0
+            ? `${folderCount} backup(s) encontrado(s) em ${res.folderStatus.displayPath}.`
+            : `Pasta lida (${res.folderStatus.displayPath}): nenhum arquivo .sqlite encontrado ainda.`
+        );
+      }
+    } finally {
+      setScanningFolder(false);
+    }
+  };
+
+  const handleRequestFolderPermission = async () => {
+    const res = await requestBackupFolderStoragePermission();
+    await refreshAutoBackups({ scanFolder: true });
+    showBackupStatus(res.message, !res.granted);
   };
 
   const handleDeletePreMigrationBackup = async (backupId: string) => {
     setDeletingPreMigId(backupId);
     try {
       const removed = await deletePreMigrationBackupEntry(backupId);
-      refreshAutoBackups();
+      await refreshAutoBackups();
       if (removed) {
-        setStatusMsg({ text: `Backup pré-migração "${backupId}" apagado.` });
+        showBackupStatus(`Backup pré-migração "${backupId}" apagado.`);
       } else {
-        setStatusMsg({ text: 'Backup pré-migração não encontrado.', isError: true });
+        showBackupStatus('Backup pré-migração não encontrado.', true);
       }
     } catch (err) {
-      setStatusMsg({
-        text: 'Erro ao apagar backup pré-migração: ' + (err as Error).message,
-        isError: true,
-      });
+      showBackupStatus('Erro ao apagar backup pré-migração: ' + (err as Error).message, true);
     } finally {
       setDeletingPreMigId(null);
     }
@@ -1305,20 +1394,46 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       </div>
 
-      {/* SEÇÃO 3: Backup SQLite & Exportação CSV */}
-      <div className="cockpit-card rounded-3xl p-6 sm:p-8 flex flex-col space-y-6">
-        <div className="flex items-center space-x-3">
-          <div className="cockpit-subcard w-12 h-12 rounded-2xl flex items-center justify-center text-[var(--accent-text)]">
-            <HardDrive size={26} />
+      {/* SEÇÃO 3: Backups & Dados Locais */}
+      <div
+        id="settings-backups-section"
+        className="cockpit-card rounded-3xl p-6 sm:p-8 flex flex-col space-y-6 min-w-0"
+      >
+        <div className="flex flex-wrap items-center justify-between cockpit-wrap-3 min-w-0">
+          <div className="flex items-center space-x-3 min-w-0">
+            <div className="cockpit-subcard w-12 h-12 rounded-2xl flex items-center justify-center text-[var(--accent-text)] shrink-0">
+              <HardDrive size={26} />
+            </div>
+            <div className="min-w-0">
+              <h3 className="text-2xl font-black cockpit-text-primary tracking-tight uppercase">
+                Backups
+              </h3>
+              <p className="text-[14px] sm:text-base cockpit-text-secondary font-bold mt-0.5 break-words">
+                {folderStatus?.available
+                  ? `Salvo em: ${folderStatus.displayPath}`
+                  : folderStatus
+                  ? folderStatus.unavailableMessage || 'Pasta do aparelho indisponível; usando backup interno'
+                  : getAutoBackupLocationLabel()}
+              </p>
+            </div>
           </div>
-          <div>
-            <h3 className="text-2xl font-black cockpit-text-primary tracking-tight uppercase">
-              Backup & Dados Locais (100% Offline)
-            </h3>
-          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              const next = !showBackupDetails;
+              if (next) {
+                setBackupDetailsText(getDiagnosticText());
+              }
+              setShowBackupDetails(next);
+            }}
+            className="cockpit-btn-secondary min-h-[48px] px-4 rounded-2xl font-black text-[14px] shrink-0"
+          >
+            {showBackupDetails ? 'Ocultar detalhes' : 'Ver detalhes'}
+          </button>
         </div>
 
-        {/* Linha de status: Dados salvos neste aparelho */}
+        {/* Status de gravação local */}
         <div
           className={`p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between space-y-2.5 sm:space-y-0 sm:space-x-4 ${
             dbStatus.allFailed ? 'cockpit-alert-warn' : 'cockpit-subcard'
@@ -1329,7 +1444,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               size={22}
               className={dbStatus.allFailed ? 'shrink-0' : 'text-emerald-400 shrink-0'}
             />
-            <div className="min-w-0 text-sm sm:text-base font-bold cockpit-text-primary leading-snug">
+            <div className="min-w-0 text-[14px] sm:text-base font-bold cockpit-text-primary leading-snug">
               <span className="font-black">Dados salvos neste aparelho</span>
               <span className="cockpit-text-secondary">
                 {' — '}
@@ -1346,172 +1461,187 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               type="button"
               disabled={retryingSave}
               onClick={handleRetrySaveNow}
-              className="min-h-[44px] px-4 rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] font-black text-sm shrink-0 disabled:opacity-60"
+              className="min-h-[48px] px-4 rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] font-black text-[14px] shrink-0 disabled:opacity-60"
             >
               {retryingSave ? 'Tentando…' : 'Tentar novamente'}
             </button>
           )}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <button
-            type="button"
-            onClick={handleDownloadBackup}
-            className="cockpit-btn-secondary min-h-[72px] p-4 rounded-2xl active:scale-95 font-black text-base sm:text-lg flex items-center justify-center space-x-2.5 transition-all text-center"
-          >
-            <Download size={22} className="text-amber-500 shrink-0" />
-            <span>Baixar Backup (.sqlite)</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className="cockpit-btn-secondary min-h-[72px] p-4 rounded-2xl active:scale-95 font-black text-base sm:text-lg flex items-center justify-center space-x-2.5 transition-all text-center"
-          >
-            <Upload size={22} className="text-cyan-500 shrink-0" />
-            <span>Restaurar (.sqlite)</span>
-          </button>
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".sqlite,.db"
-            onChange={handleFileChange}
-            className="hidden"
-          />
-
-          <button
-            type="button"
-            onClick={handleDownloadCsv}
-            className="cockpit-btn-secondary min-h-[72px] p-4 rounded-2xl active:scale-95 font-black text-base sm:text-lg flex items-center justify-center space-x-2.5 transition-all text-center"
-          >
-            <FileSpreadsheet size={22} className="text-emerald-500 shrink-0" />
-            <span>Exportar CSV (Excel)</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleCopyTextBackup}
-            className="cockpit-btn-secondary min-h-[72px] p-4 rounded-2xl active:scale-95 font-black text-base sm:text-lg flex items-center justify-center space-x-2.5 transition-all text-center"
-          >
-            <Copy size={22} className="text-blue-400 shrink-0" />
-            <span>Copiar backup (texto)</span>
-          </button>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between cockpit-wrap-2 text-[14px] cockpit-text-secondary font-bold">
-          <span className="min-w-0">
-            No WebView Android, se o download direto não iniciar, use &quot;Copiar backup (texto)&quot;.
-          </span>
-          <button
-            type="button"
-            onClick={() => {
-              if (textBackupMode === 'import') {
-                setTextBackupMode('none');
-              } else {
-                setTextBackupValue('');
-                setTextBackupMode('import');
-              }
-            }}
-            className="underline font-black cockpit-text-primary hover:opacity-80 flex items-center space-x-1.5 shrink-0"
-          >
-            <FileText size={16} />
-            <span>{textBackupMode === 'import' ? 'Fechar restauração por texto' : 'Colar backup (texto)'}</span>
-          </button>
-        </div>
-
-        {textBackupMode !== 'none' && (
-          <div className="cockpit-subcard p-4 sm:p-5 rounded-2xl flex flex-col space-y-3 border border-[var(--accent-border)] min-w-0">
-            <div className="flex flex-wrap items-center justify-between cockpit-wrap-2">
-              <h4 className="text-base font-black cockpit-text-primary">
-                {textBackupMode === 'export'
-                  ? 'Backup em texto (Base64 do arquivo .sqlite)'
-                  : 'Colar backup em texto para restaurar'}
-              </h4>
-              <button
-                type="button"
-                onClick={() => setTextBackupMode('none')}
-                className="text-[14px] uppercase font-black px-3 py-1.5 rounded-xl bg-black/25 hover:bg-black/40 cockpit-text-primary shrink-0"
-              >
-                Fechar
-              </button>
-            </div>
-            <textarea
-              value={textBackupValue}
-              onChange={(e) => {
-                if (textBackupMode === 'import') setTextBackupValue(e.target.value);
-              }}
-              readOnly={textBackupMode === 'export'}
-              rows={4}
-              placeholder={
-                textBackupMode === 'import'
-                  ? 'Cole aqui o texto gerado anteriormente por "Copiar backup (texto)"...'
-                  : ''
-              }
-              className="cockpit-input w-full p-3 rounded-xl text-[14px] font-mono break-all focus:border-[var(--accent)] focus:outline-none"
-            />
-            {textBackupMode === 'import' && (
-              <div className="flex flex-wrap items-center cockpit-wrap-2">
-                <button
-                  type="button"
-                  disabled={restoringText}
-                  onClick={handleRestoreTextBackup}
-                  className="min-h-[48px] px-5 rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] font-black text-[15px] disabled:opacity-60"
-                >
-                  {restoringText ? 'Restaurando…' : 'Restaurar backup colado'}
-                </button>
-              </div>
-            )}
+        {/* Permissão para Android 9 ou inferior */}
+        {folderStatus?.available && folderStatus.needsPermission && (
+          <div className="cockpit-alert-warn p-4 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between space-y-3 sm:space-y-0 sm:space-x-4 min-w-0">
+            <p className="text-[14px] sm:text-base font-bold leading-snug min-w-0">
+              {folderStatus.permissionExplanation ||
+                `No Android 9 ou inferior, o Car Control precisa da permissão de armazenamento para salvar e ler backups em ${BACKUP_FOLDER_DISPLAY_PATH}.`}
+            </p>
+            <button
+              type="button"
+              onClick={() => void handleRequestFolderPermission()}
+              className="min-h-[52px] px-5 rounded-2xl bg-[var(--accent)] text-[var(--accent-fg)] font-black text-[15px] shrink-0"
+            >
+              Liberar permissão
+            </button>
           </div>
         )}
 
-        {/* Backup Automático & Armazenamento Persistente */}
-        <div className="cockpit-subcard p-6 rounded-2xl flex flex-col space-y-4 min-w-0">
-          <div className="flex flex-col md:flex-row md:items-center justify-between space-y-4 md:space-y-0 md:space-x-4 min-w-0">
-            <div className="min-w-0">
-              <h4 className="text-lg font-black cockpit-text-primary">Backup Automático Local (Últimas 3 cópias)</h4>
-              <p className="text-base cockpit-text-secondary font-bold mt-0.5">
-                Último backup automático:{' '}
-                <span className="cockpit-text-primary font-mono-numbers">
-                  {lastAutoBackup ? lastAutoBackup.dateTimeText : 'Nenhum gravado ainda'}
-                </span>
-              </p>
-              <p className="text-[14px] cockpit-text-muted font-semibold mt-1">
-                Local das cópias: {getAutoBackupLocationLabel()}
-              </p>
-              {autoBackups.length > 1 && (
-                <p className="text-[14px] cockpit-text-muted font-semibold mt-1 break-words">
-                  Cópias disponíveis: {autoBackups.map((b) => b.dateTimeText).join(' • ')}
-                </p>
+        {/* Retorno imediato dentro da seção de Backups */}
+        {backupBanner && (
+          <div
+            role="status"
+            className={`p-4 rounded-2xl border-2 flex items-center justify-between space-x-3 min-w-0 ${
+              backupBanner.isError ? 'cockpit-alert-exp' : 'cockpit-alert-ok'
+            }`}
+          >
+            <div className="flex items-center space-x-3 min-w-0">
+              {backupBanner.isError ? (
+                <AlertCircle size={22} className="shrink-0" />
+              ) : (
+                <Check size={22} className="shrink-0" />
               )}
+              <span className="text-[14px] sm:text-base font-black break-words min-w-0">
+                {backupBanner.text}
+              </span>
             </div>
-
-            <div className="flex flex-wrap items-center cockpit-wrap-2.5 shrink-0">
-              <button
-                type="button"
-                onClick={handleSaveAutoBackupNow}
-                className="cockpit-btn-secondary min-h-[54px] px-5 rounded-2xl font-black text-[15px] sm:text-base transition-all active:scale-95"
-              >
-                Salvar Agora
-              </button>
-              <button
-                type="button"
-                disabled={restoringAutoBackup || !lastAutoBackup}
-                onClick={() => handleRestoreAutoBackup(lastAutoBackup?.id)}
-                className="min-h-[54px] px-6 rounded-2xl bg-[var(--accent)] text-[var(--accent-fg)] font-black text-[15px] sm:text-base transition-all active:scale-95 disabled:opacity-50"
-              >
-                {restoringAutoBackup ? 'Restaurando…' : 'Restaurar backup'}
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => setBackupBanner(null)}
+              className="text-[14px] font-black uppercase px-2 py-1 shrink-0"
+            >
+              Fechar
+            </button>
           </div>
+        )}
+
+        {/* Ações principais de Backup */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+          <button
+            type="button"
+            disabled={savingBackupNow}
+            onClick={() => void handleBackupNow()}
+            className="min-h-[60px] px-5 py-3 rounded-2xl bg-[var(--accent)] hover:brightness-110 active:scale-95 text-[var(--accent-fg)] font-black text-base flex items-center justify-center space-x-2.5 transition-all disabled:opacity-60"
+          >
+            <Download size={20} className="shrink-0" />
+            <span>{savingBackupNow ? 'Salvando backup…' : 'Fazer backup agora'}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={scanningFolder}
+            onClick={() => void handleScanFolder()}
+            className="cockpit-btn-secondary min-h-[60px] px-5 py-3 rounded-2xl active:scale-95 font-black text-base flex items-center justify-center space-x-2.5 transition-all disabled:opacity-60"
+          >
+            <FolderOpen size={20} className="text-cyan-400 shrink-0" />
+            <span>{scanningFolder ? 'Lendo pasta…' : 'Ler pasta'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleDownloadCsv()}
+            className="cockpit-btn-secondary min-h-[60px] px-5 py-3 rounded-2xl active:scale-95 font-black text-base flex items-center justify-center space-x-2.5 transition-all"
+          >
+            <FileSpreadsheet size={20} className="text-emerald-500 shrink-0" />
+            <span>Exportar relatório CSV</span>
+          </button>
+        </div>
+
+        {/* Lista de Backups Disponíveis (sem seletor de arquivos) */}
+        <div className="cockpit-subcard p-5 rounded-2xl flex flex-col space-y-4 min-w-0">
+          <div className="flex flex-wrap items-center justify-between cockpit-wrap-2 min-w-0">
+            <div className="min-w-0">
+              <h4 className="text-lg font-black cockpit-text-primary">
+                Cópias disponíveis (mais recente primeiro)
+              </h4>
+              <p className="text-[14px] cockpit-text-secondary font-semibold mt-0.5">
+                Automático 1x ao dia, a cada 20 alterações, antes de atualizar e antes de restaurar (10 internas e até 20 na pasta).
+              </p>
+            </div>
+            {lastAutoBackup && (
+              <span className="text-[14px] font-mono-numbers font-bold cockpit-text-primary shrink-0">
+                Último: {lastAutoBackup.dateTimeText}
+              </span>
+            )}
+          </div>
+
+          {autoBackups.length === 0 ? (
+            <div className="cockpit-display p-4 rounded-2xl text-[14px] sm:text-base cockpit-text-secondary font-bold">
+              Nenhum backup salvo ainda. Toque em &quot;Fazer backup agora&quot; para criar a primeira cópia.
+            </div>
+          ) : (
+            <div className="flex flex-col space-y-2.5">
+              {autoBackups.map((entry) => {
+                const originLabel = entry.origin === 'folder' ? 'Pasta' : 'Interno';
+                const kmLabel =
+                  typeof entry.vehicleKm === 'number'
+                    ? `${formatNumber(entry.vehicleKm)} km`
+                    : 'Sem km registrado';
+                const reasonLabel =
+                  entry.reason === 'pre-restore'
+                    ? 'Antes da restauração'
+                    : entry.reason === 'pre-update'
+                    ? 'Antes da atualização'
+                    : entry.reason === 'external'
+                    ? 'Arquivo externo'
+                    : null;
+
+                return (
+                  <div
+                    key={entry.id}
+                    className="cockpit-display p-3.5 sm:p-4 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between space-y-3 sm:space-y-0 sm:space-x-4 min-w-0"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center cockpit-wrap-2 min-w-0">
+                        <span className="text-base font-black font-mono-numbers cockpit-text-primary">
+                          {entry.dateTimeText}
+                        </span>
+                        <span
+                          className={`px-2.5 py-0.5 rounded-lg text-[14px] font-black ${
+                            entry.origin === 'folder'
+                              ? 'cockpit-alert-info'
+                              : 'bg-black/30 cockpit-text-secondary'
+                          }`}
+                        >
+                          {originLabel}
+                        </span>
+                        {reasonLabel && (
+                          <span className="px-2.5 py-0.5 rounded-lg text-[14px] font-bold bg-black/25 cockpit-text-secondary">
+                            {reasonLabel}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[14px] cockpit-text-secondary font-bold mt-1 break-words">
+                        <span className="font-mono-numbers cockpit-text-primary">{entry.sizeText}</span>
+                        {' · '}
+                        <span className="font-mono-numbers cockpit-text-primary">{kmLabel}</span>
+                        {entry.vehicleName ? ` · ${entry.vehicleName}` : ''}
+                      </div>
+                      <div className="text-[14px] cockpit-text-muted font-mono truncate mt-0.5">
+                        {entry.fileName}
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={validatingRestore || applyingRestore}
+                      onClick={() => void handleRestoreFromEntry(entry)}
+                      className="min-h-[56px] px-6 rounded-2xl bg-[var(--accent)] hover:brightness-110 active:scale-95 text-[var(--accent-fg)] font-black text-base transition-all shrink-0 disabled:opacity-50"
+                    >
+                      {validatingRestore ? 'Validando…' : 'Restaurar'}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
 
           {preMigrationBackups.length > 0 && (
             <div className="pt-4 border-t cockpit-divider flex flex-col space-y-3 min-w-0">
               <div className="min-w-0">
                 <h4 className="text-base sm:text-lg font-black cockpit-text-primary">
-                  Backups Pré-Migração (mantidos fora das 3 cópias por 30 dias)
+                  Backups Pré-Migração (mantidos por 30 dias)
                 </h4>
                 <p className="text-[14px] cockpit-text-muted font-semibold mt-0.5">
-                  Gravados automaticamente antes de atualizar a estrutura do banco. Só são apagados após 30 dias ou se você remover manualmente.
+                  Gravados automaticamente antes de atualizar a estrutura do banco.
                 </p>
               </div>
               <div className="flex flex-col space-y-2.5">
@@ -1534,17 +1664,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <div className="flex flex-wrap items-center cockpit-wrap-2 shrink-0">
                       <button
                         type="button"
-                        disabled={restoringAutoBackup || deletingPreMigId === entry.id}
-                        onClick={() => handleRestoreAutoBackup(entry.id)}
-                        className="min-h-[44px] px-4 rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] font-black text-[14px] transition-all active:scale-95 disabled:opacity-50"
+                        disabled={validatingRestore || applyingRestore || deletingPreMigId === entry.id}
+                        onClick={() => void handleRestoreFromEntry(entry)}
+                        className="min-h-[56px] px-5 rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] font-black text-[15px] transition-all active:scale-95 disabled:opacity-50"
                       >
-                        {restoringAutoBackup ? 'Restaurando…' : 'Restaurar'}
+                        Restaurar
                       </button>
                       <button
                         type="button"
-                        disabled={restoringAutoBackup || deletingPreMigId === entry.id}
-                        onClick={() => handleDeletePreMigrationBackup(entry.id)}
-                        className="cockpit-btn-secondary min-h-[44px] px-4 rounded-xl font-black text-[14px] transition-all active:scale-95 disabled:opacity-50"
+                        disabled={validatingRestore || applyingRestore || deletingPreMigId === entry.id}
+                        onClick={() => void handleDeletePreMigrationBackup(entry.id)}
+                        className="cockpit-btn-secondary min-h-[56px] px-4 rounded-xl font-black text-[14px] transition-all active:scale-95 disabled:opacity-50"
                       >
                         {deletingPreMigId === entry.id ? 'Apagando…' : 'Apagar'}
                       </button>
@@ -1552,6 +1682,136 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                 ))}
               </div>
+            </div>
+          )}
+        </div>
+
+        {/* Alternativas sem pasta ou sem seletor de arquivos */}
+        <div className="cockpit-subcard p-5 rounded-2xl flex flex-col space-y-4 min-w-0">
+          <div className="min-w-0">
+            <h4 className="text-lg font-black cockpit-text-primary">
+              Alternativas sem pasta ou seletor de arquivos
+            </h4>
+            <p className="text-[14px] cockpit-text-secondary font-semibold mt-0.5">
+              Use o código de backup em texto para copiar ou restaurar mesmo se a central bloquear o seletor de arquivos.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+            <button
+              type="button"
+              onClick={() => void handleCopyTextBackup()}
+              className="cockpit-btn-secondary min-h-[60px] p-4 rounded-2xl active:scale-95 font-black text-base flex items-center justify-center space-x-2.5 transition-all"
+            >
+              <Copy size={20} className="text-blue-400 shrink-0" />
+              <span>Copiar código de backup</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (textBackupMode === 'import') {
+                  setTextBackupMode('none');
+                } else {
+                  setTextBackupValue('');
+                  setTextBackupMode('import');
+                }
+              }}
+              className="cockpit-btn-secondary min-h-[60px] p-4 rounded-2xl active:scale-95 font-black text-base flex items-center justify-center space-x-2.5 transition-all"
+            >
+              <FileText size={20} className="text-amber-400 shrink-0" />
+              <span>{textBackupMode === 'import' ? 'Fechar código de backup' : 'Colar código de backup'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="cockpit-btn-secondary min-h-[60px] p-4 rounded-2xl active:scale-95 font-black text-base flex items-center justify-center space-x-2.5 transition-all"
+            >
+              <Upload size={20} className="text-cyan-400 shrink-0" />
+              <span>Escolher arquivo</span>
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".sqlite,.db"
+              onChange={handleFileChange}
+              className="hidden"
+            />
+          </div>
+
+          <p className="text-[14px] cockpit-text-muted font-bold">
+            Se não abrir, use a lista acima ou o código de backup.
+          </p>
+
+          {textBackupMode !== 'none' && (
+            <div className="cockpit-display p-4 sm:p-5 rounded-2xl flex flex-col space-y-3 border border-[var(--accent-border)] min-w-0">
+              <div className="flex flex-wrap items-center justify-between cockpit-wrap-2">
+                <h5 className="text-base font-black cockpit-text-primary">
+                  {textBackupMode === 'export'
+                    ? 'Código de backup (copie e guarde em local seguro)'
+                    : 'Colar código de backup para validar e restaurar'}
+                </h5>
+                <button
+                  type="button"
+                  onClick={() => setTextBackupMode('none')}
+                  className="text-[14px] uppercase font-black px-3 py-1.5 rounded-xl bg-black/25 hover:bg-black/40 cockpit-text-primary shrink-0"
+                >
+                  Fechar
+                </button>
+              </div>
+              <textarea
+                value={textBackupValue}
+                onChange={(e) => {
+                  if (textBackupMode === 'import') setTextBackupValue(e.target.value);
+                }}
+                readOnly={textBackupMode === 'export'}
+                rows={5}
+                placeholder={
+                  textBackupMode === 'import'
+                    ? 'Cole aqui o código gerado anteriormente por "Copiar código de backup"...'
+                    : ''
+                }
+                className="cockpit-input w-full p-3.5 rounded-xl text-[14px] font-mono break-all focus:border-[var(--accent)] focus:outline-none"
+              />
+              {textBackupMode === 'import' && (
+                <div className="flex flex-wrap items-center cockpit-wrap-2">
+                  <button
+                    type="button"
+                    disabled={validatingRestore || applyingRestore}
+                    onClick={() => void handleRestoreTextBackup()}
+                    className="min-h-[56px] px-6 rounded-2xl bg-[var(--accent)] text-[var(--accent-fg)] font-black text-base disabled:opacity-60"
+                  >
+                    {validatingRestore ? 'Validando…' : 'Validar e restaurar'}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Detalhes técnicos / histórico de tentativas de backup e restauração */}
+          {showBackupDetails && (
+            <div className="cockpit-display p-4 rounded-2xl flex flex-col space-y-3 border border-white/10 min-w-0">
+              <div className="flex flex-wrap items-center justify-between cockpit-wrap-2">
+                <span className="text-[14px] font-black uppercase cockpit-text-primary">
+                  Detalhes de Backup e Restauração
+                </span>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const text = getDiagnosticText();
+                    setBackupDetailsText(text);
+                    const ok = await copyTextWithFallback(text);
+                    showBackupStatus(ok ? 'Detalhes copiados!' : 'Não foi possível copiar automaticamente.');
+                  }}
+                  className="cockpit-btn-secondary min-h-[44px] px-4 rounded-xl text-[14px] font-black"
+                >
+                  Copiar detalhes
+                </button>
+              </div>
+              <pre className="text-[14px] font-mono cockpit-text-secondary whitespace-pre-wrap break-words leading-relaxed overflow-x-auto">
+                {backupDetailsText}
+              </pre>
             </div>
           )}
 
@@ -1915,6 +2175,64 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </span>
         </div>
       </div>
+
+      {/* Modal de Confirmação Segura de Restauração */}
+      {pendingRestore && (
+        <div
+          role="alertdialog"
+          aria-modal="true"
+          className="fixed top-0 right-0 bottom-0 left-0 z-50 bg-black/80 flex items-center justify-center p-4"
+        >
+          <div className="cockpit-card w-full max-w-lg rounded-3xl p-6 sm:p-7 flex flex-col space-y-5 border-2 border-[var(--accent)]">
+            <div className="flex items-start space-x-3">
+              <div className="cockpit-subcard w-12 h-12 rounded-2xl flex items-center justify-center text-[var(--accent-text)] shrink-0">
+                <ShieldCheck size={26} />
+              </div>
+              <div className="min-w-0">
+                <h4 className="text-xl font-black cockpit-text-primary uppercase">
+                  Confirmar Restauração
+                </h4>
+                <p className="text-[14px] cockpit-text-secondary font-bold mt-0.5">
+                  Origem: {pendingRestore.sourceLabel}
+                </p>
+              </div>
+            </div>
+
+            <div className="cockpit-display p-4 rounded-2xl flex flex-col space-y-1.5">
+              <div className="text-base sm:text-lg font-black cockpit-text-primary">
+                {pendingRestore.summary.summaryText}
+              </div>
+              {pendingRestore.summary.vehicleName && (
+                <div className="text-[14px] cockpit-text-secondary font-bold">
+                  Veículo: {pendingRestore.summary.vehicleName}
+                </div>
+              )}
+              <div className="text-[14px] cockpit-text-muted font-semibold mt-1">
+                Antes de aplicar, o Car Control salvará automaticamente uma cópia de segurança dos dados atuais (&quot;Antes da restauração&quot;).
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-end space-y-2.5 sm:space-y-0 sm:space-x-3">
+              <button
+                type="button"
+                disabled={applyingRestore}
+                onClick={() => setPendingRestore(null)}
+                className="cockpit-btn-secondary min-h-[56px] px-6 rounded-2xl font-black text-base disabled:opacity-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={applyingRestore}
+                onClick={() => void handleConfirmSafeRestore()}
+                className="min-h-[56px] px-6 rounded-2xl bg-[var(--accent)] hover:brightness-110 active:scale-95 text-[var(--accent-fg)] font-black text-base disabled:opacity-50"
+              >
+                {applyingRestore ? 'Restaurando…' : 'Restaurar'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

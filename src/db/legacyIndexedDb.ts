@@ -201,6 +201,22 @@ export async function idbPut(key: string, value: unknown): Promise<void> {
   }
 }
 
+export async function idbPutStrictJson(key: string, value: unknown): Promise<void> {
+  let idb: IDBDatabase | null = null;
+  try {
+    idb = await openIndexedDb();
+    await idbPutOnce(idb, key, value);
+  } finally {
+    if (idb) {
+      try {
+        idb.close();
+      } catch {
+        // Ignore
+      }
+    }
+  }
+}
+
 export async function idbDelete(key: string): Promise<void> {
   let idb: IDBDatabase | null = null;
   try {

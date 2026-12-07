@@ -317,4 +317,26 @@ describe('buildOrderedStripAlerts', () => {
     expect(alerts[2].kind).toBe('expired_part');
     expect(alerts[4].kind).toBe('warning_part');
   });
+
+  it('mostra "Backup restaurado ✔" após restauração e "Faça um backup" quando passa de 7 dias sem backup', () => {
+    const alerts = buildOrderedStripAlerts(
+      makeBaseAlertInput({
+        restoreSuccessBanner: {
+          text: 'Backup restaurado ✔',
+          detail: 'Backup de 05/12/2026 · 78.450 km',
+        },
+        backupReminderDaysAgo: 9,
+        parts: [makePart({ id: 20, name: 'Óleo do Motor', status: 'expired', wearPercent: 112 })],
+      })
+    );
+
+    expect(alerts.map((a) => a.id)).toEqual([
+      'sys-restore-success',
+      'sys-backup-old',
+      'part-exp-20',
+    ]);
+    expect(alerts[0].title).toBe('Backup restaurado ✔');
+    expect(alerts[1].title).toBe('Faça um backup');
+    expect(alerts[1].detail).toContain('9 dias');
+  });
 });

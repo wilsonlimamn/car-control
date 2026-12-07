@@ -11,7 +11,7 @@ import {
   setBootAsmMode,
   setCachedSqlEngine,
 } from '../utils/diagnostics';
-import { readAutoBackupBytes, savePreMigrationBackup } from './backupManager';
+import { formatDateDDMMYYYY, readAutoBackupBytes, savePreMigrationBackup } from './backupManager';
 import { getTodayIso } from '../utils/calculations';
 import {
   idbDelete,
@@ -23,14 +23,19 @@ import {
   readSavedStorageMeta,
   saveSqliteBytesWithFallback,
 } from './legacyIndexedDb';
-import { LATEST_SCHEMA_VERSION, runMigrationsWithBackup } from './migrations';
+import {
+  getExistingTableNames,
+  LATEST_SCHEMA_VERSION,
+  runMigrations,
+  runMigrationsWithBackup,
+} from './migrations';
 import {
   buildSampleDataset,
   DEFAULT_PARTS_TEMPLATE,
   hasSqliteMagicHeader,
   normalizeSettingsMap,
 } from './schema';
-import { AppSettingKey, DataStore, PersistenceStatus } from './types';
+import { AppSettingKey, BackupValidationResult, DataStore, PersistenceStatus } from './types';
 
 export class SqlJsStore implements DataStore {
   public readonly engineName = 'sql.js' as const;
@@ -1092,26 +1097,238 @@ export class SqlJsStore implements DataStore {
     return this.getDb().export();
   }
 
+  private validateAndInspectOpenedDb(
+    testDb: Database,
+    overrideDateText?: string
+  ): BackupValidationResult {
+    // 1. PRAGMA integrity_check
+    try {
+      const checkRows = this.queryRows<{ integrity_check?: string }>(testDb, 'PRAGMA integrity_check;');
+      const firstResult = String(checkRows[0]?.integrity_check || '').trim().toLowerCase();
+      if (checkRows.length !== 1 || firstResult !== 'ok') {
+        const detail = checkRows.map((r) => r.integrity_check).filter(Boolean).join('; ') || 'falha';
+        return {
+          valid: false,
+          error: `Banco de dados corrompido: verificação de integridade falhou (${detail}).`,
+        };
+      }
+    } catch (err) {
+      return {
+        valid: false,
+        error: `Banco de dados corrompido: não foi possível verificar a integridade (${(err as Error)?.message || err}).`,
+      };
+    }
+
+    // 2. Verificar existência das tabelas esperadas
+    const existingTables = getExistingTableNames(testDb);
+    const requiredTables: Array<{ name: string; label: string }> = [
+      { name: 'vehicles', label: 'veículos' },
+      { name: 'parts', label: 'peças' },
+      { name: 'maintenance_history', label: 'histórico' },
+      { name: 'settings', label: 'configurações' },
+    ];
+    const missing = requiredTables.filter((t) => !existingTables.has(t.name));
+    if (missing.length > 0) {
+      if (missing.length === 1 && missing[0].name === 'parts') {
+        return {
+          valid: false,
+          error: 'Arquivo incompatível: faltam as tabelas de peças.',
+        };
+      }
+      if (missing.length === requiredTables.length) {
+        return {
+          valid: false,
+          error: 'Arquivo incompatível: este banco não contém as tabelas do Car Control.',
+        };
+      }
+      return {
+        valid: false,
+        error: `Arquivo incompatível: faltam as tabelas de ${missing.map((m) => m.label).join(', ')}.`,
+      };
+    }
+
+    // 3. Verificar schema_version <= LATEST_SCHEMA_VERSION
+    let settingsVer = 0;
+    let pragmaVer = 0;
+    try {
+      const verRows = this.queryRows<{ value?: string }>(
+        testDb,
+        "SELECT value FROM settings WHERE key = 'schema_version' LIMIT 1"
+      );
+      if (verRows[0]?.value !== undefined) {
+        const parsed = parseInt(String(verRows[0].value), 10);
+        if (Number.isFinite(parsed) && parsed > 0) settingsVer = parsed;
+      }
+    } catch {
+      settingsVer = 0;
+    }
+    try {
+      const pRows = this.queryRows<{ user_version?: number }>(testDb, 'PRAGMA user_version;');
+      if (typeof pRows[0]?.user_version === 'number' && pRows[0].user_version > 0) {
+        pragmaVer = pRows[0].user_version;
+      }
+    } catch {
+      pragmaVer = 0;
+    }
+
+    const detectedSchemaVersion = Math.max(settingsVer, pragmaVer) || 1;
+    if (detectedSchemaVersion > LATEST_SCHEMA_VERSION) {
+      return {
+        valid: false,
+        error: `Backup incompatível: versão mais nova que o app (v${detectedSchemaVersion} > v${LATEST_SCHEMA_VERSION}). Atualize o app antes de restaurar.`,
+      };
+    }
+
+    // 4. Testar migração se o esquema do backup for menor
+    if (detectedSchemaVersion < LATEST_SCHEMA_VERSION) {
+      try {
+        runMigrations(testDb);
+      } catch (migErr) {
+        return {
+          valid: false,
+          error: `Falha ao migrar backup antigo (v${detectedSchemaVersion}): ${(migErr as Error)?.message || migErr}`,
+        };
+      }
+    }
+
+    // 5. Ler resumo para confirmação
+    const activeVeh = this.queryRows<Vehicle>(
+      testDb,
+      'SELECT * FROM vehicles ORDER BY is_active DESC, id ASC LIMIT 1'
+    )[0];
+
+    let partsCount = 0;
+    if (activeVeh) {
+      const pCountRows = this.queryRows<{ cnt: number }>(
+        testDb,
+        'SELECT COUNT(*) AS cnt FROM parts WHERE vehicle_id = ?',
+        [activeVeh.id]
+      );
+      partsCount = pCountRows[0]?.cnt || 0;
+    } else {
+      const pCountRows = this.queryRows<{ cnt: number }>(testDb, 'SELECT COUNT(*) AS cnt FROM parts');
+      partsCount = pCountRows[0]?.cnt || 0;
+    }
+
+    let inferredDateText = overrideDateText || '';
+    if (!inferredDateText) {
+      const dateCandidates: string[] = [];
+      try {
+        const histRows = this.queryRows<{ d?: string }>(
+          testDb,
+          'SELECT change_date AS d FROM maintenance_history ORDER BY id DESC LIMIT 1'
+        );
+        if (histRows[0]?.d) dateCandidates.push(histRows[0].d);
+      } catch {
+        // Ignore
+      }
+      try {
+        const partRows = this.queryRows<{ d?: string }>(
+          testDb,
+          'SELECT last_change_date AS d FROM parts ORDER BY id DESC LIMIT 1'
+        );
+        if (partRows[0]?.d) dateCandidates.push(partRows[0].d);
+      } catch {
+        // Ignore
+      }
+      for (const rawDate of dateCandidates) {
+        const m = String(rawDate).match(/^(\d{4})-(\d{2})-(\d{2})/);
+        if (m) {
+          inferredDateText = `${m[3]}/${m[2]}/${m[1]}`;
+          break;
+        }
+      }
+      if (!inferredDateText) {
+        inferredDateText = formatDateDDMMYYYY(Date.now());
+      }
+    }
+
+    const vehicleKm = activeVeh && typeof activeVeh.current_km === 'number' ? activeVeh.current_km : null;
+    const vehicleName = activeVeh?.name || 'Sem veículo cadastrado';
+    const kmLabel =
+      vehicleKm !== null ? `${Math.round(vehicleKm).toLocaleString('pt-BR')} km` : 'Sem veículo';
+    const partsLabel = `${partsCount} ${partsCount === 1 ? 'peça' : 'peças'}`;
+    const summaryText = `Backup de ${inferredDateText} · ${kmLabel} · ${partsLabel}`;
+
+    return {
+      valid: true,
+      summary: {
+        dateText: inferredDateText,
+        vehicleKm,
+        vehicleName,
+        partsCount,
+        schemaVersion: detectedSchemaVersion,
+        summaryText,
+      },
+    };
+  }
+
+  public async validateBackupBinary(
+    bytes: Uint8Array,
+    overrideDateText?: string
+  ): Promise<BackupValidationResult> {
+    if (!bytes || bytes.length < 16 || !hasSqliteMagicHeader(bytes)) {
+      return {
+        valid: false,
+        error: 'Arquivo inválido: arquivo não é um banco SQLite.',
+      };
+    }
+
+    const engine = await this.loadEngine();
+    let testDb: Database | null = null;
+    try {
+      testDb = new engine.Database(bytes);
+      return this.validateAndInspectOpenedDb(testDb, overrideDateText);
+    } catch {
+      return {
+        valid: false,
+        error: 'Arquivo corrompido: não foi possível abrir o banco SQLite.',
+      };
+    } finally {
+      if (testDb) {
+        try {
+          testDb.close();
+        } catch {
+          // Ignore close error
+        }
+      }
+    }
+  }
+
+  public async inspectBackupMetadata(bytes: Uint8Array): Promise<{
+    vehicleKm: number | null;
+    vehicleName?: string;
+    partsCount?: number;
+  } | null> {
+    const res = await this.validateBackupBinary(bytes);
+    if (!res.valid || !res.summary) return null;
+    return {
+      vehicleKm: res.summary.vehicleKm,
+      vehicleName: res.summary.vehicleName,
+      partsCount: res.summary.partsCount,
+    };
+  }
+
   public async restoreSqliteBinary(bytes: Uint8Array): Promise<boolean> {
     if (!hasSqliteMagicHeader(bytes)) {
-      throw new Error('Arquivo de backup inválido: formato SQLite não reconhecido');
+      throw new Error('Arquivo inválido: arquivo não é um banco SQLite.');
     }
 
     const engine = await this.loadEngine();
     let incomingBytes: Uint8Array | null = bytes;
     let testDb: Database | null = null;
     try {
-      testDb = new engine.Database(incomingBytes);
-      incomingBytes = null;
+      try {
+        testDb = new engine.Database(incomingBytes);
+      } catch {
+        throw new Error('Arquivo corrompido: não foi possível abrir o banco SQLite.');
+      } finally {
+        incomingBytes = null;
+      }
 
-      const tables = this.queryRows<{ name: string }>(
-        testDb,
-        "SELECT name FROM sqlite_master WHERE type='table' AND name='vehicles'"
-      );
-      if (tables.length === 0) {
-        testDb.close();
-        testDb = null;
-        throw new Error('Arquivo de backup inválido: tabela vehicles não encontrada');
+      const validation = this.validateAndInspectOpenedDb(testDb);
+      if (!validation.valid) {
+        throw new Error(validation.error || 'Arquivo de backup inválido.');
       }
 
       const migRes = await this.ensureTablesWithBackup(engine, testDb);
@@ -1130,7 +1347,12 @@ export class SqlJsStore implements DataStore {
       this.dbInstance = testDb;
       testDb = null;
       this.dirty = true;
-      await this.flushPersist();
+      const savedOk = await this.flushPersist();
+      if (!savedOk) {
+        throw new Error(
+          this.status.lastError || 'Falha ao gravar o banco restaurado no IndexedDB.'
+        );
+      }
       return true;
     } catch (err) {
       if (testDb) {

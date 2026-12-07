@@ -32,6 +32,21 @@ export interface PersistenceStatus {
   engineDetail: string;
 }
 
+export interface BackupValidationSummary {
+  dateText: string;
+  vehicleKm: number | null;
+  vehicleName: string;
+  partsCount: number;
+  schemaVersion: number;
+  summaryText: string;
+}
+
+export interface BackupValidationResult {
+  valid: boolean;
+  error?: string;
+  summary?: BackupValidationSummary;
+}
+
 export interface DataStore {
   readonly engineName: StoreEngineName;
   init(): Promise<void>;
@@ -110,4 +125,10 @@ export interface DataStore {
   resetToDefaults(): Promise<void>;
   exportSqliteBinary(): Promise<Uint8Array>;
   restoreSqliteBinary(bytes: Uint8Array): Promise<boolean>;
+  validateBackupBinary(bytes: Uint8Array, overrideDateText?: string): Promise<BackupValidationResult>;
+  inspectBackupMetadata(bytes: Uint8Array): Promise<{
+    vehicleKm: number | null;
+    vehicleName?: string;
+    partsCount?: number;
+  } | null>;
 }

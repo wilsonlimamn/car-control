@@ -34,7 +34,7 @@ const requiredManifestEntries = [
   },
   {
     key: 'android.hardware.location.gps',
-    line: '    <uses-feature android:name="android.hardware.location.gps" android:required="false" />',
+    line: '    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />\n    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />\n    <uses-feature android:name="android.hardware.location.gps" android:required="false" />',
   },
 ];
 

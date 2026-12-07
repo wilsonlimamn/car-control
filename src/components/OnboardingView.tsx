@@ -1,6 +1,30 @@
 import React, { useRef, useState } from 'react';
-import { Car, Check, Sparkles, Upload, AlertCircle } from 'lucide-react';
-import { restoreSqliteBinary } from '../db/sqlite';
+import {
+  Car,
+  Check,
+  Sparkles,
+  Upload,
+  AlertCircle,
+  FolderOpen,
+  FileText,
+  ShieldCheck,
+  X,
+} from 'lucide-react';
+import {
+  getAutoBackupStatus,
+  readBackupEntryBytes,
+  requestBackupFolderStoragePermission,
+  restoreSqliteBinary,
+  validateBackupBinary,
+} from '../db/sqlite';
+import {
+  BACKUP_FOLDER_DISPLAY_PATH,
+  type AutoBackupEntry,
+  type BackupFolderStatus,
+} from '../db/backupManager';
+import { base64ToUint8 } from '../db/schema';
+import type { BackupValidationSummary } from '../db/types';
+import { formatNumber } from '../utils/calculations';
 
 interface OnboardingViewProps {
   onCreateVehicle: (
@@ -27,6 +51,148 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
   const [tank, setTank] = useState('50');
   const [consumption, setConsumption] = useState('11.5');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Safe restore panel state (no file picker required)
+  const [restoreModalOpen, setRestoreModalOpen] = useState(false);
+  const [backups, setBackups] = useState<AutoBackupEntry[]>([]);
+  const [folderStatus, setFolderStatus] = useState<BackupFolderStatus | null>(null);
+  const [loadingBackups, setLoadingBackups] = useState(false);
+  const [restorePanelMsg, setRestorePanelMsg] = useState<{ text: string; isError?: boolean } | null>(null);
+  const [showTextCodeBox, setShowTextCodeBox] = useState(false);
+  const [pastedCode, setPastedCode] = useState('');
+  const [validating, setValidating] = useState(false);
+  const [pendingRestore, setPendingRestore] = useState<{
+    bytes: Uint8Array;
+    sourceLabel: string;
+    summary: BackupValidationSummary;
+  } | null>(null);
+  const [applyingRestore, setApplyingRestore] = useState(false);
+
+  const loadBackupsList = async (requestPerm = false) => {
+    setLoadingBackups(true);
+    try {
+      const res = await getAutoBackupStatus({
+        scanFolder: true,
+        requestPermissionIfFirstTime: requestPerm,
+      });
+      setBackups(res.backups);
+      setFolderStatus(res.folderStatus);
+      return res;
+    } catch (err) {
+      setRestorePanelMsg({
+        text: 'Falha ao buscar backups: ' + ((err as Error)?.message || String(err)),
+        isError: true,
+      });
+      return null;
+    } finally {
+      setLoadingBackups(false);
+    }
+  };
+
+  const openRestorePanel = () => {
+    setRestorePanelMsg(null);
+    setPendingRestore(null);
+    setRestoreModalOpen(true);
+    void loadBackupsList(true);
+  };
+
+  const prepareSafeRestore = async (
+    bytes: Uint8Array,
+    sourceLabel: string,
+    overrideDateText?: string
+  ) => {
+    setValidating(true);
+    setRestorePanelMsg(null);
+    try {
+      const validation = await validateBackupBinary(bytes, overrideDateText);
+      if (!validation.valid || !validation.summary) {
+        const msg = validation.error || 'Arquivo de backup inválido.';
+        setRestorePanelMsg({ text: msg, isError: true });
+        return;
+      }
+      setPendingRestore({
+        bytes,
+        sourceLabel,
+        summary: validation.summary,
+      });
+    } catch (err) {
+      setRestorePanelMsg({
+        text: 'Erro ao validar backup: ' + ((err as Error)?.message || String(err)),
+        isError: true,
+      });
+    } finally {
+      setValidating(false);
+    }
+  };
+
+  const handleConfirmRestore = async () => {
+    if (!pendingRestore || applyingRestore) return;
+    setApplyingRestore(true);
+    try {
+      await restoreSqliteBinary(pendingRestore.bytes, {
+        sourceLabel: pendingRestore.sourceLabel,
+        summaryText: pendingRestore.summary.summaryText,
+      });
+      setPendingRestore(null);
+      setRestoreModalOpen(false);
+      onRestoredBackup();
+      if (typeof window !== 'undefined' && typeof window.location?.reload === 'function') {
+        window.location.reload();
+      }
+    } catch (err) {
+      setPendingRestore(null);
+      setRestorePanelMsg({
+        text: 'Falha ao restaurar backup: ' + ((err as Error)?.message || String(err)),
+        isError: true,
+      });
+    } finally {
+      setApplyingRestore(false);
+    }
+  };
+
+  const handleRestoreFromEntry = async (entry: AutoBackupEntry) => {
+    setValidating(true);
+    setRestorePanelMsg(null);
+    try {
+      const payload = await readBackupEntryBytes(entry);
+      if (!payload) {
+        setRestorePanelMsg({ text: `Não foi possível ler "${entry.fileName}".`, isError: true });
+        return;
+      }
+      const originLabel = entry.origin === 'folder' ? 'Pasta do aparelho' : 'Backup interno';
+      await prepareSafeRestore(payload.bytes, originLabel, entry.dateText);
+    } catch (err) {
+      setRestorePanelMsg({
+        text: 'Erro ao ler backup: ' + ((err as Error)?.message || String(err)),
+        isError: true,
+      });
+    } finally {
+      setValidating(false);
+    }
+  };
+
+  const handleRestorePastedCode = async () => {
+    const clean = pastedCode.trim();
+    if (!clean) {
+      setRestorePanelMsg({ text: 'Cole o código de backup antes de restaurar.', isError: true });
+      return;
+    }
+    try {
+      const bytes = base64ToUint8(clean);
+      await prepareSafeRestore(bytes, 'Código de backup');
+    } catch {
+      setRestorePanelMsg({
+        text: 'Código de backup inválido: o texto não está em Base64 válido.',
+        isError: true,
+      });
+    }
+  };
+
+  const handleRequestPermission = async () => {
+    const res = await requestBackupFolderStoragePermission();
+    setRestorePanelMsg({ text: res.message, isError: !res.granted });
+    void loadBackupsList(false);
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -55,10 +221,12 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
     if (!file) return;
     try {
       const buffer = await file.arrayBuffer();
-      await restoreSqliteBinary(new Uint8Array(buffer));
-      onRestoredBackup();
+      await prepareSafeRestore(new Uint8Array(buffer), `Arquivo: ${file.name}`);
     } catch (err) {
-      setErrorMsg('Falha ao restaurar backup: ' + (err as Error).message);
+      setRestorePanelMsg({
+        text: 'Falha ao ler arquivo selecionado: ' + (err as Error).message,
+        isError: true,
+      });
     } finally {
       if (fileInputRef.current) fileInputRef.current.value = '';
     }
@@ -190,21 +358,226 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
 
           <button
             type="button"
-            onClick={() => fileInputRef.current?.click()}
+            onClick={openRestorePanel}
             className="cockpit-btn-secondary min-h-[64px] px-5 rounded-2xl font-black text-base flex items-center justify-center space-x-2 active:scale-95 transition-all"
           >
             <Upload size={20} />
             <span>Restaurar Backup</span>
           </button>
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".sqlite,.db"
-            onChange={handleRestoreFile}
-            className="hidden"
-          />
         </div>
       </form>
+
+      {/* Modal de Restauração sem Seletor de Arquivos */}
+      {restoreModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed top-0 right-0 bottom-0 left-0 z-50 bg-black/80 flex items-center justify-center p-3 sm:p-5 overflow-y-auto"
+        >
+          <div className="cockpit-card w-full max-w-3xl rounded-3xl p-5 sm:p-7 flex flex-col space-y-4 my-auto max-h-[92vh] overflow-y-auto">
+            <div className="flex items-start justify-between space-x-3 pb-3 border-b cockpit-divider">
+              <div className="min-w-0">
+                <h2 className="text-xl sm:text-2xl font-black cockpit-text-primary uppercase">
+                  Restaurar Backup
+                </h2>
+                <p className="text-[14px] cockpit-text-secondary font-bold mt-0.5 break-words">
+                  {folderStatus?.available
+                    ? `Pasta do aparelho: ${folderStatus.displayPath}`
+                    : `Pasta do aparelho indisponível; usando backup interno (${BACKUP_FOLDER_DISPLAY_PATH} no APK)`}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRestoreModalOpen(false)}
+                className="cockpit-btn-secondary min-h-[48px] min-w-[48px] rounded-xl flex items-center justify-center shrink-0"
+                aria-label="Fechar restauração"
+              >
+                <X size={22} />
+              </button>
+            </div>
+
+            {folderStatus?.available && folderStatus.needsPermission && (
+              <div className="cockpit-alert-warn p-4 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between space-y-2.5 sm:space-y-0 sm:space-x-3">
+                <span className="text-[14px] font-bold">
+                  {folderStatus.permissionExplanation}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleRequestPermission()}
+                  className="min-h-[48px] px-4 rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] font-black text-[14px] shrink-0"
+                >
+                  Liberar permissão
+                </button>
+              </div>
+            )}
+
+            {restorePanelMsg && (
+              <div
+                className={`p-3.5 rounded-2xl flex items-center space-x-2.5 text-[14px] sm:text-base font-bold ${
+                  restorePanelMsg.isError ? 'cockpit-alert-exp' : 'cockpit-alert-ok'
+                }`}
+              >
+                <AlertCircle size={20} className="shrink-0" />
+                <span className="break-words min-w-0">{restorePanelMsg.text}</span>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center cockpit-wrap-2.5">
+              <button
+                type="button"
+                disabled={loadingBackups}
+                onClick={() => void loadBackupsList(true)}
+                className="cockpit-btn-secondary min-h-[52px] px-4 rounded-2xl font-black text-[15px] flex items-center space-x-2 disabled:opacity-60"
+              >
+                <FolderOpen size={18} className="text-cyan-400 shrink-0" />
+                <span>{loadingBackups ? 'Lendo pasta…' : 'Ler pasta'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowTextCodeBox((v) => !v)}
+                className="cockpit-btn-secondary min-h-[52px] px-4 rounded-2xl font-black text-[15px] flex items-center space-x-2"
+              >
+                <FileText size={18} className="text-amber-400 shrink-0" />
+                <span>{showTextCodeBox ? 'Ocultar código de backup' : 'Colar código de backup'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="cockpit-btn-secondary min-h-[52px] px-4 rounded-2xl font-black text-[15px] flex items-center space-x-2"
+              >
+                <Upload size={18} className="shrink-0" />
+                <span>Escolher arquivo</span>
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".sqlite,.db"
+                onChange={handleRestoreFile}
+                className="hidden"
+              />
+            </div>
+
+            <p className="text-[14px] cockpit-text-muted font-bold">
+              Se não abrir, use a lista acima ou o código de backup.
+            </p>
+
+            {showTextCodeBox && (
+              <div className="cockpit-subcard p-4 rounded-2xl flex flex-col space-y-3 border border-[var(--accent-border)]">
+                <textarea
+                  value={pastedCode}
+                  onChange={(e) => setPastedCode(e.target.value)}
+                  rows={4}
+                  placeholder="Cole aqui o código gerado por Copiar código de backup..."
+                  className="cockpit-input w-full p-3 rounded-xl text-[14px] font-mono break-all focus:border-[var(--accent)] focus:outline-none"
+                />
+                <div>
+                  <button
+                    type="button"
+                    disabled={validating || applyingRestore}
+                    onClick={() => void handleRestorePastedCode()}
+                    className="min-h-[56px] px-6 rounded-2xl bg-[var(--accent)] text-[var(--accent-fg)] font-black text-base disabled:opacity-60"
+                  >
+                    {validating ? 'Validando…' : 'Validar e restaurar'}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-col space-y-2.5">
+              {backups.length === 0 ? (
+                <div className="cockpit-subcard p-4 rounded-2xl text-[14px] cockpit-text-secondary font-bold">
+                  {loadingBackups
+                    ? 'Procurando backups…'
+                    : 'Nenhum backup encontrado automaticamente. Você pode tocar em "Ler pasta", colar o código de backup ou escolher um arquivo.'}
+                </div>
+              ) : (
+                backups.map((entry) => (
+                  <div
+                    key={entry.id}
+                    className="cockpit-subcard p-3.5 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between space-y-2.5 sm:space-y-0 sm:space-x-3"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center cockpit-wrap-2">
+                        <span className="text-base font-black font-mono-numbers cockpit-text-primary">
+                          {entry.dateTimeText}
+                        </span>
+                        <span className="px-2.5 py-0.5 rounded-lg text-[14px] font-black bg-black/25 cockpit-text-secondary">
+                          {entry.origin === 'folder' ? 'Pasta' : 'Interno'}
+                        </span>
+                      </div>
+                      <div className="text-[14px] cockpit-text-secondary font-bold mt-0.5">
+                        {entry.sizeText} ·{' '}
+                        {typeof entry.vehicleKm === 'number'
+                          ? `${formatNumber(entry.vehicleKm)} km`
+                          : 'Sem km registrado'}
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={validating || applyingRestore}
+                      onClick={() => void handleRestoreFromEntry(entry)}
+                      className="min-h-[56px] px-6 rounded-2xl bg-[var(--accent)] text-[var(--accent-fg)] font-black text-base shrink-0 disabled:opacity-50"
+                    >
+                      {validating ? 'Validando…' : 'Restaurar'}
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirmação Segura de Restauração */}
+      {pendingRestore && (
+        <div
+          role="alertdialog"
+          aria-modal="true"
+          className="fixed top-0 right-0 bottom-0 left-0 z-50 bg-black/85 flex items-center justify-center p-4"
+        >
+          <div className="cockpit-card w-full max-w-lg rounded-3xl p-6 flex flex-col space-y-5 border-2 border-[var(--accent)]">
+            <div className="flex items-start space-x-3">
+              <div className="cockpit-subcard w-12 h-12 rounded-2xl flex items-center justify-center text-[var(--accent-text)] shrink-0">
+                <ShieldCheck size={26} />
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-xl font-black cockpit-text-primary uppercase">
+                  Confirmar Restauração
+                </h3>
+                <p className="text-[14px] cockpit-text-secondary font-bold">
+                  Origem: {pendingRestore.sourceLabel}
+                </p>
+              </div>
+            </div>
+
+            <div className="cockpit-display p-4 rounded-2xl text-base sm:text-lg font-black cockpit-text-primary">
+              {pendingRestore.summary.summaryText}
+            </div>
+
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-end space-y-2.5 sm:space-y-0 sm:space-x-3">
+              <button
+                type="button"
+                disabled={applyingRestore}
+                onClick={() => setPendingRestore(null)}
+                className="cockpit-btn-secondary min-h-[56px] px-6 rounded-2xl font-black text-base"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={applyingRestore}
+                onClick={() => void handleConfirmRestore()}
+                className="min-h-[56px] px-6 rounded-2xl bg-[var(--accent)] text-[var(--accent-fg)] font-black text-base disabled:opacity-50"
+              >
+                {applyingRestore ? 'Restaurando…' : 'Restaurar'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

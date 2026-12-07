@@ -521,6 +521,60 @@ export function detectAndApplyLowPerfMode(bootElapsedMs?: number, forceReeval = 
   return isLow;
 }
 
+export interface BackupAttemptRecord {
+  atIso: string;
+  status: 'ok' | 'error';
+  stage: string;
+  detail?: string;
+  error?: string;
+}
+
+export interface BackupDiagnosticState {
+  lastBackupAttempt?: BackupAttemptRecord;
+  lastRestoreAttempt?: BackupAttemptRecord;
+}
+
+export const LS_BACKUP_DIAG_KEY = 'car_control_backup_diag_v1';
+
+export function getBackupDiagnosticState(): BackupDiagnosticState {
+  try {
+    if (typeof localStorage === 'undefined') return {};
+    const raw = localStorage.getItem(LS_BACKUP_DIAG_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as BackupDiagnosticState;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveBackupDiagnosticState(patch: Partial<BackupDiagnosticState>): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const prev = getBackupDiagnosticState();
+    localStorage.setItem(LS_BACKUP_DIAG_KEY, JSON.stringify({ ...prev, ...patch }));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function recordBackupDiagnostic(attempt: BackupAttemptRecord): void {
+  saveBackupDiagnosticState({ lastBackupAttempt: attempt });
+}
+
+export function recordRestoreDiagnostic(attempt: BackupAttemptRecord): void {
+  saveBackupDiagnosticState({ lastRestoreAttempt: attempt });
+}
+
+function formatAttemptLine(label: string, rec?: BackupAttemptRecord): string {
+  if (!rec) return `  ${label}: nenhum registro ainda`;
+  const statusText = rec.status === 'ok' ? 'OK' : 'ERRO';
+  const parts = [`${rec.atIso}`, statusText, `etapa="${rec.stage}"`];
+  if (rec.detail) parts.push(rec.detail);
+  if (rec.error) parts.push(`erro="${rec.error}"`);
+  return `  ${label}: ${parts.join(' | ')}`;
+}
+
 export function getDiagnosticText(extraError?: string): string {
   const diag = getDiag();
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent : 'N/A';
@@ -533,6 +587,7 @@ export function getDiagnosticText(extraError?: string): string {
   const mem = getAvailableMemoryInfo();
   const lpPref = getLowPerfPreference();
   const lpCache = getLowPerfAutoCache();
+  const backupDiag = getBackupDiagnosticState();
   const steps = diag?.steps || [];
   const errors = [...(diag?.errors || [])];
   if (extraError && !errors.includes(extraError)) {
@@ -547,6 +602,10 @@ export function getDiagnosticText(extraError?: string): string {
     `Service Worker: ${sw}`,
     `Memória: ${mem}`,
     `Modo leve: ${lpPref} (ativo: ${isLowPerfActive() ? 'Sim' : 'Não'}${lpCache ? `, motivo: ${lpCache.reason}` : ''})`,
+    '',
+    'Backup e Restauração:',
+    formatAttemptLine('Último backup', backupDiag.lastBackupAttempt),
+    formatAttemptLine('Última restauração', backupDiag.lastRestoreAttempt),
     '',
     'Etapas de inicialização:',
     ...(steps.length > 0

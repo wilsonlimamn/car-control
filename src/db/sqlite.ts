@@ -1,20 +1,31 @@
 import { AppSettings, CategoryType, MaintenanceRecord, Part, TripOrigin, TripRecord, Vehicle } from '../types';
-import { recordBootStep } from '../utils/diagnostics';
+import { recordBootStep, recordRestoreDiagnostic } from '../utils/diagnostics';
 import {
   AutoBackupEntry,
+  BackupFolderStatus,
   deletePreMigrationBackup,
+  getBackupAgeDays,
+  getBackupFolderStatus,
   getCachedLastBackupInfo,
-  listAutoBackups,
   listPreMigrationBackups,
+  listUnifiedBackups,
+  markFirstDataSeenAt,
   markManualFactoryReset,
+  maybeRunDailyAutoBackup,
+  readUnifiedBackupBytes,
+  requestBackupFolderPermission,
   restoreFromAutoBackup,
   runImmediateAutoBackup,
+  saveCsvReportToBackupFolder,
+  saveManualOrAutoBackup,
+  SaveBackupResult,
   scheduleAutoBackup,
+  setPendingRestoreSuccessBanner,
   tryAutoRestoreIfEmpty,
 } from './backupManager';
 import { readSavedStorageMeta } from './legacyIndexedDb';
 import { buildCsvReport } from './schema';
-import { AppSettingKey, DataStore, PersistenceStatus } from './types';
+import { AppSettingKey, BackupValidationResult, DataStore, PersistenceStatus } from './types';
 
 let activeStore: DataStore | null = null;
 let storeInitPromise: Promise<DataStore> | null = null;
@@ -66,6 +77,12 @@ async function getReadyStore(): Promise<DataStore> {
     if (autoRes.restored && autoRes.dateText) {
       autoRestoredBannerDate = autoRes.dateText;
       recordBootStep(`Backup automático restaurado (${autoRes.dateText})`);
+    } else {
+      const vehicles = await store.getVehicles();
+      if (vehicles.length > 0) {
+        markFirstDataSeenAt();
+        void maybeRunDailyAutoBackup(store).catch(() => {});
+      }
     }
 
     return store;
@@ -399,44 +416,170 @@ export async function exportSqliteBinary(): Promise<Uint8Array> {
   return store.exportSqliteBinary();
 }
 
-export async function restoreSqliteBinary(bytes: Uint8Array): Promise<boolean> {
+export async function validateBackupBinary(
+  bytes: Uint8Array,
+  overrideDateText?: string
+): Promise<BackupValidationResult> {
   const store = await getReadyStore();
-  markManualFactoryReset(false);
-  const ok = await store.restoreSqliteBinary(bytes);
-  if (ok) {
-    scheduleAutoBackup(store);
-  }
-  return ok;
+  return store.validateBackupBinary(bytes, overrideDateText);
 }
 
-export async function getAutoBackupStatus(): Promise<{
+export async function restoreSqliteBinary(
+  bytes: Uint8Array,
+  options?: { sourceLabel?: string; summaryText?: string }
+): Promise<boolean> {
+  const store = await getReadyStore();
+  let stage = 'validating';
+
+  try {
+    const validation = await store.validateBackupBinary(bytes);
+    if (!validation.valid) {
+      const errMsg = validation.error || 'Arquivo de backup inválido.';
+      recordRestoreDiagnostic({
+        atIso: new Date().toISOString(),
+        status: 'error',
+        stage,
+        detail: options?.sourceLabel,
+        error: errMsg,
+      });
+      throw new Error(errMsg);
+    }
+
+    // Exportar e salvar automaticamente cópia "Antes da restauração" antes de trocar qualquer dado
+    stage = 'pre-restore-backup';
+    let rollbackBytes: Uint8Array | null = null;
+    try {
+      const vehicles = await store.getVehicles();
+      if (vehicles.length > 0) {
+        rollbackBytes = await store.exportSqliteBinary();
+        const active = await store.getActiveVehicle();
+        const parts = active ? await store.getParts(active.id) : [];
+        await saveManualOrAutoBackup(rollbackBytes, {
+          reason: 'pre-restore',
+          vehicleKm: active ? active.current_km : null,
+          vehicleName: active?.name,
+          partsCount: parts.length,
+        });
+      }
+    } catch {
+      // Keep in-memory rollbackBytes if present and continue safely
+    }
+
+    // Aplicar e persistir com rollback automático em caso de falha no meio
+    stage = 'applying';
+    try {
+      markManualFactoryReset(false);
+      const ok = await store.restoreSqliteBinary(bytes);
+      if (!ok) {
+        throw new Error('Falha ao gravar o banco restaurado.');
+      }
+    } catch (applyErr) {
+      const applyMsg = (applyErr as Error)?.message || String(applyErr);
+      if (rollbackBytes) {
+        stage = 'rollback';
+        try {
+          await store.restoreSqliteBinary(rollbackBytes);
+          recordRestoreDiagnostic({
+            atIso: new Date().toISOString(),
+            status: 'error',
+            stage: 'applying (rollback aplicado)',
+            detail: options?.sourceLabel,
+            error: applyMsg,
+          });
+        } catch (rbErr) {
+          recordRestoreDiagnostic({
+            atIso: new Date().toISOString(),
+            status: 'error',
+            stage: 'rollback',
+            detail: options?.sourceLabel,
+            error: `${applyMsg} | Falha no rollback: ${(rbErr as Error)?.message || rbErr}`,
+          });
+        }
+      } else {
+        recordRestoreDiagnostic({
+          atIso: new Date().toISOString(),
+          status: 'error',
+          stage,
+          detail: options?.sourceLabel,
+          error: applyMsg,
+        });
+      }
+      throw applyErr;
+    }
+
+    const summary = options?.summaryText || validation.summary?.summaryText || 'Backup restaurado';
+    recordRestoreDiagnostic({
+      atIso: new Date().toISOString(),
+      status: 'ok',
+      stage: 'done',
+      detail: `${options?.sourceLabel ? `${options.sourceLabel} · ` : ''}${summary}`,
+    });
+    setPendingRestoreSuccessBanner(summary);
+    return true;
+  } catch (err) {
+    if (stage === 'validating') {
+      // Already logged above
+    }
+    throw err;
+  }
+}
+
+export async function getAutoBackupStatus(options?: {
+  scanFolder?: boolean;
+  requestPermissionIfFirstTime?: boolean;
+}): Promise<{
   lastBackup: AutoBackupEntry | null;
   backups: AutoBackupEntry[];
   preMigrationBackups: AutoBackupEntry[];
+  folderStatus: BackupFolderStatus;
 }> {
-  const [backups, preMigrationBackups] = await Promise.all([
-    listAutoBackups(),
+  const store = await getReadyStore();
+  const [backups, preMigrationBackups, folderStatus] = await Promise.all([
+    listUnifiedBackups({
+      inspectBackup: options?.scanFolder ? (b) => store.inspectBackupMetadata(b) : undefined,
+      requestPermissionIfFirstTime: options?.requestPermissionIfFirstTime,
+    }),
     listPreMigrationBackups(),
+    getBackupFolderStatus(),
   ]);
   return {
     lastBackup: backups[0] || getCachedLastBackupInfo(),
     backups,
     preMigrationBackups,
+    folderStatus,
   };
+}
+
+export async function readBackupEntryBytes(
+  entry: AutoBackupEntry
+): Promise<{ entry: AutoBackupEntry; bytes: Uint8Array } | null> {
+  return readUnifiedBackupBytes(entry);
 }
 
 export async function deletePreMigrationBackupEntry(backupId: string): Promise<boolean> {
   return deletePreMigrationBackup(backupId);
 }
 
-export async function triggerManualAutoBackupSnapshot(): Promise<AutoBackupEntry | null> {
+export async function triggerManualBackupNow(): Promise<SaveBackupResult | null> {
   const store = await getReadyStore();
-  return runImmediateAutoBackup(store);
+  return runImmediateAutoBackup(store, 'manual');
+}
+
+export async function triggerManualAutoBackupSnapshot(): Promise<AutoBackupEntry | null> {
+  const res = await triggerManualBackupNow();
+  return res?.entry || null;
+}
+
+export async function requestBackupFolderStoragePermission(): Promise<{
+  granted: boolean;
+  message: string;
+}> {
+  return requestBackupFolderPermission();
 }
 
 export async function restoreLatestAutoBackup(
   backupId?: string
-): Promise<{ restored: boolean; entry?: AutoBackupEntry }> {
+): Promise<{ restored: boolean; entry?: AutoBackupEntry; error?: string }> {
   const store = await getReadyStore();
   return restoreFromAutoBackup(store, backupId);
 }
@@ -448,6 +591,15 @@ export function exportCsvReport(
 ): string {
   return buildCsvReport(vehicle, parts, history);
 }
+
+export async function saveCsvReportToDeviceFolder(
+  fileName: string,
+  csvContent: string
+): Promise<{ saved: boolean; path?: string; error?: string }> {
+  return saveCsvReportToBackupFolder(fileName, csvContent);
+}
+
+export { getBackupAgeDays };
 
 export async function requestStoragePersistence(): Promise<{
   supported: boolean;
@@ -479,8 +631,8 @@ export async function prepareDatabaseForUpdate(): Promise<{
     flushed = false;
   }
   try {
-    const entry = await runImmediateAutoBackup(activeStore);
-    backupCreated = Boolean(entry);
+    const res = await runImmediateAutoBackup(activeStore, 'pre-update');
+    backupCreated = Boolean(res?.entry);
   } catch {
     backupCreated = false;
   }

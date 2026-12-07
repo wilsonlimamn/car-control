@@ -54,6 +54,10 @@ export interface BuildStripAlertsInput {
   onDismissClock: () => void;
   autoRestoredDate: string | null;
   onDismissAutoRestored: () => void;
+  restoreSuccessBanner?: { text: string; detail?: string } | null;
+  onDismissRestoreSuccess?: () => void;
+  backupReminderDaysAgo?: number | null;
+  onGoToBackups?: () => void;
   isSamplePreviewMode: boolean;
   onExitSampleMode: () => void;
   onRenewPart: (partId: number) => void;
@@ -82,6 +86,24 @@ export function buildOrderedStripAlerts(input: BuildStripAlertsInput): StripAler
         label: 'Fechar',
         onClick: input.onDismissPersist,
       },
+    });
+  }
+
+  if (input.restoreSuccessBanner) {
+    items.push({
+      id: 'sys-restore-success',
+      priority: 12,
+      kind: 'system',
+      tone: 'ok',
+      icon: 'backup',
+      title: input.restoreSuccessBanner.text,
+      detail: input.restoreSuccessBanner.detail,
+      primaryAction: input.onDismissRestoreSuccess
+        ? {
+            label: 'Fechar',
+            onClick: input.onDismissRestoreSuccess,
+          }
+        : undefined,
     });
   }
 
@@ -179,6 +201,27 @@ export function buildOrderedStripAlerts(input: BuildStripAlertsInput): StripAler
         label: 'Fechar',
         onClick: input.onDismissClock,
       },
+    });
+  }
+
+  if (
+    typeof input.backupReminderDaysAgo === 'number' &&
+    input.backupReminderDaysAgo > 7
+  ) {
+    items.push({
+      id: 'sys-backup-old',
+      priority: 42,
+      kind: 'system',
+      tone: 'warn',
+      icon: 'backup',
+      title: 'Faça um backup',
+      detail: `Último backup salvo há ${input.backupReminderDaysAgo} dias.`,
+      primaryAction: input.onGoToBackups
+        ? {
+            label: 'Backups',
+            onClick: input.onGoToBackups,
+          }
+        : undefined,
     });
   }
 

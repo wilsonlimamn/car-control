@@ -23,12 +23,14 @@ import {
   loadSampleData,
   getAutoRestoredBackupDate,
   clearAutoRestoredBackupDate,
+  getBackupAgeDays,
   requestStoragePersistence,
   isNativeCapacitorPlatform,
   getPersistenceStatus,
   subscribePersistenceStatus,
   retryPersistDatabaseNow,
 } from './db/sqlite';
+import { consumePendingRestoreSuccessBanner } from './db/backupManager';
 import type { PersistenceStatus } from './db/types';
 import { buildSampleDataset } from './db/schema';
 import { calculatePartStats, getTodayIso, formatNumber } from './utils/calculations';
@@ -144,6 +146,11 @@ function App() {
   const [retryingPersist, setRetryingPersist] = useState(false);
   const [dismissedBannerMsg, setDismissedBannerMsg] = useState<string | null>(null);
   const [autoRestoredDate, setAutoRestoredDate] = useState<string | null>(null);
+  const [restoreSuccessBanner, setRestoreSuccessBanner] = useState<{
+    text: string;
+    detail?: string;
+  } | null>(null);
+  const [backupReminderTick, setBackupReminderTick] = useState(0);
   const [showPrevCrashBanner, setShowPrevCrashBanner] = useState<boolean>(() => hasPreviousBootFailure());
   const [updateState, setUpdateState] = useState<AppUpdateState>(() => appUpdater.getState());
   const [isInputFocused, setIsInputFocused] = useState(false);
@@ -288,6 +295,7 @@ function App() {
       ...loadedParts.map((p) => p.due_date),
       ...loadedHistory.map((h) => h.change_date),
     ]);
+    setBackupReminderTick((t) => t + 1);
     return st;
   }, []);
 
@@ -343,6 +351,14 @@ function App() {
     }, 8000);
     return () => window.clearTimeout(id);
   }, [autoRestoredDate]);
+
+  useEffect(() => {
+    if (!restoreSuccessBanner) return;
+    const id = window.setTimeout(() => {
+      setRestoreSuccessBanner(null);
+    }, 10000);
+    return () => window.clearTimeout(id);
+  }, [restoreSuccessBanner]);
 
   useEffect(() => {
     return subscribePersistenceStatus((st) => {
@@ -416,6 +432,10 @@ function App() {
           const restoredDate = getAutoRestoredBackupDate();
           if (restoredDate) {
             setAutoRestoredDate(restoredDate);
+          }
+          const pendingRestoreBanner = consumePendingRestoreSuccessBanner();
+          if (pendingRestoreBanner) {
+            setRestoreSuccessBanner(pendingRestoreBanner);
           }
           if (!isNativeCapacitorPlatform()) {
             void requestStoragePersistence().catch(() => {});
@@ -800,6 +820,24 @@ function App() {
       ? persistenceStatus.lastError || 'Falha ao gravar no IndexedDB e no localStorage.'
       : null;
 
+  const backupReminderDaysAgo = useMemo(() => {
+    void backupReminderTick;
+    void currentTab;
+    if (!activeVehicle || isSamplePreviewMode) return null;
+    const age = getBackupAgeDays(clockSnapshot.effectiveNowMs);
+    return age !== null && age > 7 ? age : null;
+  }, [activeVehicle, isSamplePreviewMode, clockSnapshot.effectiveNowMs, backupReminderTick, currentTab]);
+
+  const handleGoToBackups = useCallback(() => {
+    setCurrentTab('settings');
+    window.setTimeout(() => {
+      const el = document.getElementById('settings-backups-section');
+      if (el && typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    }, 120);
+  }, []);
+
   const stripAlerts = useMemo(
     () =>
       buildOrderedStripAlerts({
@@ -821,6 +859,10 @@ function App() {
         onDismissClock: () => setDismissedClockBanner(true),
         autoRestoredDate,
         onDismissAutoRestored: handleDismissAutoRestored,
+        restoreSuccessBanner,
+        onDismissRestoreSuccess: () => setRestoreSuccessBanner(null),
+        backupReminderDaysAgo,
+        onGoToBackups: handleGoToBackups,
         isSamplePreviewMode,
         onExitSampleMode: exitSamplePreviewMode,
         onRenewPart: (partId) => {
@@ -841,6 +883,9 @@ function App() {
       dismissedClockBanner,
       autoRestoredDate,
       handleDismissAutoRestored,
+      restoreSuccessBanner,
+      backupReminderDaysAgo,
+      handleGoToBackups,
       isSamplePreviewMode,
       exitSamplePreviewMode,
     ]
