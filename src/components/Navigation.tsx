@@ -1,6 +1,6 @@
 import React from 'react';
 import { Gauge, Wrench, Car, Sliders, LucideIcon } from 'lucide-react';
-import { TabType } from '../types';
+import { PanelStyleType, TabType } from '../types';
 import type { ClockSnapshot } from '../utils/clockSync';
 import { resolvePublicAssetPath } from '../utils/diagnostics';
 
@@ -11,6 +11,7 @@ interface NavigationProps {
   onSelectTab: (tab: TabType) => void;
   alertCount: number;
   clockSnapshot?: ClockSnapshot;
+  panelStyle?: PanelStyleType;
 }
 
 export const Navigation: React.FC<NavigationProps> = ({
@@ -18,6 +19,7 @@ export const Navigation: React.FC<NavigationProps> = ({
   onSelectTab,
   alertCount,
   clockSnapshot,
+  panelStyle = 'default',
 }) => {
   const navItems: { id: TabType; label: string; icon: LucideIcon }[] = [
     { id: 'home', label: 'Início', icon: Gauge },
@@ -25,6 +27,8 @@ export const Navigation: React.FC<NavigationProps> = ({
     { id: 'vehicle', label: 'Veículo', icon: Car },
     { id: 'settings', label: 'Ajustes', icon: Sliders },
   ];
+
+  const isRally = panelStyle === 'rally';
 
   return (
     <>
@@ -34,52 +38,59 @@ export const Navigation: React.FC<NavigationProps> = ({
         className="cockpit-sidebar cockpit-nav-bg fixed top-0 left-0 bottom-0 border-r z-30 select-none flex-col items-stretch shadow-2xl overflow-y-auto"
       >
         <nav className="flex flex-col space-y-1.5 w-full h-full items-center">
-          {navItems.map((item) => {
+          {navItems.map((item, idx) => {
             const Icon = item.icon;
             const isActive = currentTab === item.id;
+            const hasDivider = isRally && idx < navItems.length - 1;
             return (
-              <button
+              <div
                 key={item.id}
-                type="button"
-                onClick={() => onSelectTab(item.id)}
-                aria-label={item.label}
-                aria-current={isActive ? 'page' : undefined}
-                className={`relative w-[112px] flex-1 min-h-[48px] px-2 py-1.5 rounded-2xl flex flex-col items-center justify-center space-y-1 transition-all active:scale-95 focus-visible:outline-3 focus-visible:outline-[var(--accent)] ${
-                  isActive
-                    ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-black shadow-[0_0_24px_rgba(var(--accent-rgb),0.45)] border-2 border-[var(--accent-border)]'
-                    : 'cockpit-nav-idle'
+                className={`w-[112px] flex-1 min-h-[48px] flex flex-col ${
+                  hasDivider ? 'cockpit-nav-divider' : ''
                 }`}
               >
-                <div className="relative flex items-center justify-center">
-                  <Icon size={26} strokeWidth={isActive ? 2.8 : 2.2} />
-                  {item.id === 'parts' && alertCount > 0 && !isActive && (
-                    <span
-                      aria-label={`${alertCount} alertas`}
-                      className="absolute -top-2 -right-3.5 min-w-[22px] h-[22px] px-1 rounded-full bg-red-600 text-white text-[14px] leading-none font-mono-numbers font-black flex items-center justify-center border-2 border-white/80"
-                    >
-                      {alertCount}
-                    </span>
-                  )}
-                </div>
-                <span
-                  className={`text-[14px] sm:text-[15px] tracking-tight leading-none ${
-                    isActive ? 'font-black text-[var(--accent-fg)]' : 'font-bold'
+                <button
+                  type="button"
+                  onClick={() => onSelectTab(item.id)}
+                  aria-label={item.label}
+                  aria-current={isActive ? 'page' : undefined}
+                  className={`cockpit-nav-btn relative w-full flex-1 min-h-[48px] px-2 py-1.5 flex flex-col items-center justify-center space-y-1 transition-all active:scale-95 focus-visible:outline-3 focus-visible:outline-[var(--accent)] ${
+                    isActive ? 'cockpit-nav-active font-black' : 'cockpit-nav-idle'
                   }`}
                 >
-                  {item.label}
-                </span>
-              </button>
+                  <div className="relative flex items-center justify-center">
+                    <Icon size={26} strokeWidth={isActive ? 2.8 : 2.2} />
+                    {item.id === 'parts' && alertCount > 0 && !isActive && (
+                      <span
+                        aria-label={`${alertCount} alertas`}
+                        className="absolute -top-2 -right-3.5 min-w-[22px] h-[22px] px-1 rounded-full bg-red-600 text-white text-[14px] leading-none font-mono-numbers font-black flex items-center justify-center border-2 border-white/80"
+                      >
+                        {alertCount}
+                      </span>
+                    )}
+                  </div>
+                  <span
+                    className={`text-[14px] sm:text-[15px] tracking-tight leading-none ${
+                      isActive ? 'font-black' : 'font-bold'
+                    }`}
+                  >
+                    {item.label}
+                  </span>
+                </button>
+              </div>
             );
           })}
 
           {clockSnapshot && (
             <div
               title={
-                clockSnapshot.isSystemClockReset
-                  ? 'Relógio da central zerado; aguardando internet ou GPS'
+                clockSnapshot.areDateAlertsPaused || clockSnapshot.isSystemClockReset
+                  ? 'Relógio do aparelho desajustado: alertas por data pausados'
+                  : clockSnapshot.source === 'gps-fallback'
+                  ? 'Hora sincronizada via GPS'
                   : `Hora Android (${clockSnapshot.timeZone})`
               }
-              className="w-[112px] shrink-0 px-1.5 py-1 rounded-xl cockpit-subcard text-center flex flex-col items-center justify-center leading-tight"
+              className="w-[112px] shrink-0 px-1.5 py-1 cockpit-subcard text-center flex flex-col items-center justify-center leading-tight"
             >
               <div className="flex items-center space-x-1 font-mono-numbers text-[14px] font-black cockpit-text-primary">
                 <span
@@ -122,10 +133,8 @@ export const Navigation: React.FC<NavigationProps> = ({
                 onClick={() => onSelectTab(item.id)}
                 aria-label={item.label}
                 aria-current={isActive ? 'page' : undefined}
-                className={`min-h-[64px] py-2 px-1 rounded-2xl flex flex-col items-center justify-center space-y-1 transition-all active:scale-95 focus-visible:outline-3 focus-visible:outline-[var(--accent)] ${
-                  isActive
-                    ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-black shadow-[0_0_20px_rgba(var(--accent-rgb),0.4)]'
-                    : 'cockpit-nav-idle'
+                className={`cockpit-nav-btn min-h-[64px] py-2 px-1 flex flex-col items-center justify-center space-y-1 transition-all active:scale-95 focus-visible:outline-3 focus-visible:outline-[var(--accent)] ${
+                  isActive ? 'cockpit-nav-active font-black' : 'cockpit-nav-idle'
                 }`}
               >
                 <div className="relative">
@@ -137,8 +146,8 @@ export const Navigation: React.FC<NavigationProps> = ({
                   )}
                 </div>
                 <span
-                  className={`text-[14px] font-bold leading-none ${
-                    isActive ? 'font-black text-[var(--accent-fg)]' : ''
+                  className={`text-[14px] leading-none ${
+                    isActive ? 'font-black' : 'font-bold'
                   }`}
                 >
                   {item.label}

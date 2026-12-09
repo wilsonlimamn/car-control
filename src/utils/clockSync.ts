@@ -1,7 +1,9 @@
-export const MIN_VALID_CLOCK_MS = Date.UTC(2025, 0, 1); // 2025-01-01T00:00:00Z
-const LS_TRUSTED_CLOCK_KEY = 'car_control_trusted_clock_v1';
+export const MIN_VALID_CLOCK_YEAR = 2024;
+export const MIN_VALID_CLOCK_MS = Date.UTC(MIN_VALID_CLOCK_YEAR, 0, 1);
+
+const LS_LEGACY_TRUSTED_CLOCK_KEY = 'car_control_trusted_clock_v1';
+const LS_DB_ANCHOR_KEY = 'car_control_db_clock_anchor_v2';
 const CLOCK_POLL_INTERVAL_MS = 15000;
-const BACKWARD_SKEW_TOLERANCE_MS = 12 * 60 * 60 * 1000; // 12h tolerância para fuso/horário de verão
 
 export type ClockSource = 'android-native' | 'system' | 'gps-fallback' | 'saved-fallback';
 
@@ -15,6 +17,9 @@ export interface ClockSnapshot {
   effectiveNowMs: number;
   systemNowMs: number;
   isSystemClockReset: boolean;
+  areDateAlertsPaused: boolean;
+  isRawSystemClockInvalid: boolean;
+  dbAnchorDateIso: string | null;
   source: ClockSource;
   todayIso: string;
   dateText: string;
@@ -26,16 +31,24 @@ export interface ClockSnapshot {
   lastSyncedAtMs: number | null;
 }
 
-interface StoredTrustedClock {
-  trustedMs: number;
-  savedAtIso: string;
+interface StoredDbClockAnchor {
+  version: 2;
+  anchorMs: number;
+  anchorDateIso: string;
 }
 
 type ClockListener = (snapshot: ClockSnapshot) => void;
 
-function formatLocalIsoDate(ms: number): string {
+export function isYearAtLeast2024(ms: number): boolean {
+  if (!Number.isFinite(ms)) return false;
   const d = new Date(ms);
-  if (isNaN(d.getTime())) return '2025-01-01';
+  if (Number.isNaN(d.getTime())) return false;
+  return d.getFullYear() >= MIN_VALID_CLOCK_YEAR;
+}
+
+export function formatLocalIsoDate(ms: number): string {
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return '2024-01-01';
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
@@ -44,7 +57,7 @@ function formatLocalIsoDate(ms: number): string {
 
 function formatLocalDateBR(ms: number): string {
   const d = new Date(ms);
-  if (isNaN(d.getTime())) return '--/--/----';
+  if (Number.isNaN(d.getTime())) return '--/--/----';
   const day = String(d.getDate()).padStart(2, '0');
   const month = String(d.getMonth() + 1).padStart(2, '0');
   const year = d.getFullYear();
@@ -53,7 +66,7 @@ function formatLocalDateBR(ms: number): string {
 
 function formatLocalTimeBR(ms: number): string {
   const d = new Date(ms);
-  if (isNaN(d.getTime())) return '--:--';
+  if (Number.isNaN(d.getTime())) return '--:--';
   const hh = String(d.getHours()).padStart(2, '0');
   const min = String(d.getMinutes()).padStart(2, '0');
   return `${hh}:${min}`;
@@ -61,7 +74,7 @@ function formatLocalTimeBR(ms: number): string {
 
 function formatLocalShortBR(ms: number): string {
   const d = new Date(ms);
-  if (isNaN(d.getTime())) return '--/-- --:--';
+  if (Number.isNaN(d.getTime())) return '--/-- --:--';
   const day = String(d.getDate()).padStart(2, '0');
   const month = String(d.getMonth() + 1).padStart(2, '0');
   const hh = String(d.getHours()).padStart(2, '0');
@@ -69,24 +82,33 @@ function formatLocalShortBR(ms: number): string {
   return `${day}/${month} · ${hh}:${min}`;
 }
 
-function readNativeAndroidClockInfo(): NativeAndroidClockInfo | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    const bridge = (
-      window as unknown as {
-        __ANDROID_CLOCK__?: { getSystemTimeInfo?: () => string | NativeAndroidClockInfo };
+export function readRawSystemClock(): {
+  nowMs: number;
+  nativeInfo: NativeAndroidClockInfo | null;
+} {
+  let nativeInfo: NativeAndroidClockInfo | null = null;
+  if (typeof window !== 'undefined') {
+    try {
+      const bridge = (
+        window as unknown as {
+          __ANDROID_CLOCK__?: { getSystemTimeInfo?: () => string | NativeAndroidClockInfo };
+        }
+      ).__ANDROID_CLOCK__;
+      if (bridge && typeof bridge.getSystemTimeInfo === 'function') {
+        const raw = bridge.getSystemTimeInfo();
+        const parsed = typeof raw === 'string' ? (JSON.parse(raw) as NativeAndroidClockInfo) : raw;
+        if (parsed && typeof parsed.nowMs === 'number' && Number.isFinite(parsed.nowMs)) {
+          nativeInfo = parsed;
+        }
       }
-    ).__ANDROID_CLOCK__;
-    if (!bridge || typeof bridge.getSystemTimeInfo !== 'function') return null;
-    const raw = bridge.getSystemTimeInfo();
-    const parsed = typeof raw === 'string' ? (JSON.parse(raw) as NativeAndroidClockInfo) : raw;
-    if (parsed && typeof parsed.nowMs === 'number' && Number.isFinite(parsed.nowMs)) {
-      return parsed;
+    } catch {
+      nativeInfo = null;
     }
-  } catch {
-    // Ignore bridge parsing failure
   }
-  return null;
+  return {
+    nowMs: nativeInfo?.nowMs ?? Date.now(),
+    nativeInfo,
+  };
 }
 
 function getBrowserTimeZone(nativeInfo: NativeAndroidClockInfo | null): string {
@@ -98,47 +120,108 @@ function getBrowserTimeZone(nativeInfo: NativeAndroidClockInfo | null): string {
   }
 }
 
-function readStoredTrustedClock(): number | null {
+export function parseClockCandidate(
+  raw: string
+): { ms: number; dateIso: string } | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  const ymdOnly = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (ymdOnly) {
+    const y = parseInt(ymdOnly[1], 10);
+    const m = parseInt(ymdOnly[2], 10);
+    const d = parseInt(ymdOnly[3], 10);
+    if (y < MIN_VALID_CLOCK_YEAR || m < 1 || m > 12 || d < 1 || d > 31) {
+      return null;
+    }
+    const dt = new Date(y, m - 1, d, 12, 0, 0, 0);
+    if (
+      Number.isNaN(dt.getTime()) ||
+      dt.getFullYear() !== y ||
+      dt.getMonth() !== m - 1 ||
+      dt.getDate() !== d
+    ) {
+      return null;
+    }
+    return {
+      ms: dt.getTime(),
+      dateIso: `${ymdOnly[1]}-${ymdOnly[2]}-${ymdOnly[3]}`,
+    };
+  }
+
+  const parsedMs = new Date(trimmed).getTime();
+  if (!isYearAtLeast2024(parsedMs)) return null;
+  return {
+    ms: parsedMs,
+    dateIso: formatLocalIsoDate(parsedMs),
+  };
+}
+
+function purgeLegacyTrustedClockKey(): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.removeItem(LS_LEGACY_TRUSTED_CLOCK_KEY);
+  } catch {
+    // Ignore storage removal errors
+  }
+}
+
+function readStoredDbAnchor(): { anchorMs: number; anchorDateIso: string } | null {
+  purgeLegacyTrustedClockKey();
   if (typeof localStorage === 'undefined') return null;
   try {
-    const raw = localStorage.getItem(LS_TRUSTED_CLOCK_KEY);
+    const raw = localStorage.getItem(LS_DB_ANCHOR_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as StoredTrustedClock;
-    if (parsed && typeof parsed.trustedMs === 'number' && Number.isFinite(parsed.trustedMs)) {
-      return parsed.trustedMs >= MIN_VALID_CLOCK_MS ? parsed.trustedMs : null;
+    const parsed = JSON.parse(raw) as Partial<StoredDbClockAnchor>;
+    if (
+      !parsed ||
+      parsed.version !== 2 ||
+      typeof parsed.anchorMs !== 'number' ||
+      !isYearAtLeast2024(parsed.anchorMs)
+    ) {
+      localStorage.removeItem(LS_DB_ANCHOR_KEY);
+      return null;
     }
+    const dateIso =
+      typeof parsed.anchorDateIso === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(parsed.anchorDateIso)
+        ? parsed.anchorDateIso
+        : formatLocalIsoDate(parsed.anchorMs);
+
+    // Discard legacy/implausible cache only if >90 days in the future vs a >= 2024 device clock
+    const { nowMs } = readRawSystemClock();
+    if (
+      isYearAtLeast2024(nowMs) &&
+      nowMs >= Date.UTC(2026, 11, 1) &&
+      parsed.anchorMs > nowMs + 90 * 24 * 60 * 60 * 1000
+    ) {
+      localStorage.removeItem(LS_DB_ANCHOR_KEY);
+      return null;
+    }
+
+    return { anchorMs: parsed.anchorMs, anchorDateIso: dateIso };
   } catch {
-    // Ignore corrupt cache
+    return null;
   }
-  return null;
 }
 
-function writeStoredTrustedClock(ms: number): void {
-  if (typeof localStorage === 'undefined' || ms < MIN_VALID_CLOCK_MS) return;
+function writeStoredDbAnchor(anchorMs: number | null, anchorDateIso: string | null): void {
+  purgeLegacyTrustedClockKey();
+  if (typeof localStorage === 'undefined') return;
   try {
-    const payload: StoredTrustedClock = {
-      trustedMs: ms,
-      savedAtIso: new Date(ms).toISOString(),
+    if (anchorMs === null || anchorDateIso === null || !isYearAtLeast2024(anchorMs)) {
+      localStorage.removeItem(LS_DB_ANCHOR_KEY);
+      return;
+    }
+    const payload: StoredDbClockAnchor = {
+      version: 2,
+      anchorMs,
+      anchorDateIso,
     };
-    localStorage.setItem(LS_TRUSTED_CLOCK_KEY, JSON.stringify(payload));
+    localStorage.setItem(LS_DB_ANCHOR_KEY, JSON.stringify(payload));
   } catch {
-    // Ignore storage quota failure
+    // Ignore storage quota errors
   }
-}
-
-function parseDateIsoNoonMs(isoDate: string): number | null {
-  if (!isoDate || typeof isoDate !== 'string') return null;
-  const trimmed = isoDate.trim();
-  const ymd = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (ymd) {
-    const y = parseInt(ymd[1], 10);
-    const m = parseInt(ymd[2], 10) - 1;
-    const d = parseInt(ymd[3], 10);
-    const dt = new Date(y, m, d, 12, 0, 0, 0);
-    return isNaN(dt.getTime()) ? null : dt.getTime();
-  }
-  const parsed = new Date(trimmed).getTime();
-  return Number.isFinite(parsed) ? parsed : null;
 }
 
 class ClockSyncService {
@@ -149,11 +232,17 @@ class ClockSyncService {
   private lastTickMonoMs = 0;
   private gpsSampleMs: number | null = null;
   private gpsReceivedAtMonoMs: number | null = null;
-  private trustedAnchorMs: number | null = readStoredTrustedClock();
+  private dbAnchorMs: number | null = null;
+  private dbAnchorDateIso: string | null = null;
   private lastSyncedAtMs: number | null = null;
   private currentSnapshot: ClockSnapshot;
 
   constructor() {
+    const initialAnchor = readStoredDbAnchor();
+    if (initialAnchor) {
+      this.dbAnchorMs = initialAnchor.anchorMs;
+      this.dbAnchorDateIso = initialAnchor.anchorDateIso;
+    }
     this.currentSnapshot = this.computeSnapshot();
   }
 
@@ -165,49 +254,88 @@ class ClockSyncService {
   }
 
   private getLiveGpsClockMs(): number | null {
-    if (this.gpsSampleMs === null || this.gpsSampleMs < MIN_VALID_CLOCK_MS) return null;
+    if (this.gpsSampleMs === null || !isYearAtLeast2024(this.gpsSampleMs)) return null;
     if (this.gpsReceivedAtMonoMs === null) return this.gpsSampleMs;
     const elapsedSinceFix = Math.max(0, this.getMonoMs() - this.gpsReceivedAtMonoMs);
     return this.gpsSampleMs + elapsedSinceFix;
   }
 
-  private isClockPlausible(candidateMs: number): boolean {
-    if (!Number.isFinite(candidateMs) || candidateMs < MIN_VALID_CLOCK_MS) {
+  private isClockValidAgainstDb(candidateMs: number): boolean {
+    if (!isYearAtLeast2024(candidateMs)) {
       return false;
     }
-    if (this.trustedAnchorMs !== null && candidateMs < this.trustedAnchorMs - BACKWARD_SKEW_TOLERANCE_MS) {
-      return false;
+    if (this.dbAnchorDateIso !== null) {
+      const candidateDateIso = formatLocalIsoDate(candidateMs);
+      if (candidateDateIso < this.dbAnchorDateIso) {
+        return false;
+      }
     }
     return true;
   }
 
   private computeSnapshot(): ClockSnapshot {
-    const nativeInfo = readNativeAndroidClockInfo();
-    const systemNowMs = nativeInfo?.nowMs ?? Date.now();
-    const systemValid = this.isClockPlausible(systemNowMs);
+    const { nowMs: systemNowMs, nativeInfo } = readRawSystemClock();
+    const systemDateIso = formatLocalIsoDate(systemNowMs);
+
+    const rawSystemValid = this.isClockValidAgainstDb(systemNowMs);
 
     let effectiveNowMs = systemNowMs;
     let source: ClockSource = nativeInfo ? 'android-native' : 'system';
     let isSystemClockReset = false;
+    let areDateAlertsPaused = false;
+    const isRawSystemClockInvalid = !rawSystemValid;
 
-    if (systemValid) {
-      if (this.trustedAnchorMs === null || systemNowMs > this.trustedAnchorMs) {
-        this.trustedAnchorMs = systemNowMs;
-        writeStoredTrustedClock(systemNowMs);
-      }
+    if (rawSystemValid) {
+      // Valid device clock: always use device date/time and update last-use anchor
+      effectiveNowMs = systemNowMs;
+      source = nativeInfo ? 'android-native' : 'system';
+      isSystemClockReset = false;
+      areDateAlertsPaused = false;
       this.lastSyncedAtMs = systemNowMs;
+
+      if (
+        this.dbAnchorDateIso === null ||
+        systemDateIso > this.dbAnchorDateIso ||
+        (systemDateIso === this.dbAnchorDateIso &&
+          (this.dbAnchorMs === null || systemNowMs > this.dbAnchorMs))
+      ) {
+        this.dbAnchorMs = systemNowMs;
+        this.dbAnchorDateIso = systemDateIso;
+        writeStoredDbAnchor(systemNowMs, systemDateIso);
+      }
     } else {
-      isSystemClockReset = true;
+      // Device clock is invalid (year < 2024 or earlier than last recorded DB date)
       const gpsMs = this.getLiveGpsClockMs();
-      if (gpsMs !== null && this.isClockPlausible(gpsMs)) {
+      if (gpsMs !== null && this.isClockValidAgainstDb(gpsMs)) {
+        // Valid GPS fix restores valid clock & resumes date alerts
         effectiveNowMs = gpsMs;
         source = 'gps-fallback';
-      } else if (this.trustedAnchorMs !== null && this.trustedAnchorMs >= MIN_VALID_CLOCK_MS) {
-        effectiveNowMs = this.trustedAnchorMs;
-        source = 'saved-fallback';
+        isSystemClockReset = false;
+        areDateAlertsPaused = false;
+        this.lastSyncedAtMs = gpsMs;
+
+        const gpsDateIso = formatLocalIsoDate(gpsMs);
+        if (
+          this.dbAnchorDateIso === null ||
+          gpsDateIso > this.dbAnchorDateIso ||
+          (gpsDateIso === this.dbAnchorDateIso &&
+            (this.dbAnchorMs === null || gpsMs > this.dbAnchorMs))
+        ) {
+          this.dbAnchorMs = gpsMs;
+          this.dbAnchorDateIso = gpsDateIso;
+          writeStoredDbAnchor(gpsMs, gpsDateIso);
+        }
       } else {
-        effectiveNowMs = systemNowMs;
-        source = nativeInfo ? 'android-native' : 'system';
+        // Pause date alerts; use LAST known DB date as reference, never a future/fixed/+years date
+        isSystemClockReset = true;
+        areDateAlertsPaused = true;
+        if (this.dbAnchorMs !== null && isYearAtLeast2024(this.dbAnchorMs)) {
+          effectiveNowMs = this.dbAnchorMs;
+          source = 'saved-fallback';
+        } else {
+          effectiveNowMs = systemNowMs;
+          source = nativeInfo ? 'android-native' : 'system';
+        }
       }
     }
 
@@ -215,6 +343,9 @@ class ClockSyncService {
       effectiveNowMs,
       systemNowMs,
       isSystemClockReset,
+      areDateAlertsPaused,
+      isRawSystemClockInvalid,
+      dbAnchorDateIso: this.dbAnchorDateIso,
       source,
       todayIso: formatLocalIsoDate(effectiveNowMs),
       dateText: formatLocalDateBR(effectiveNowMs),
@@ -237,6 +368,8 @@ class ClockSyncService {
       prev.todayIso !== next.todayIso ||
       prev.timeText !== next.timeText ||
       prev.isSystemClockReset !== next.isSystemClockReset ||
+      prev.areDateAlertsPaused !== next.areDateAlertsPaused ||
+      prev.isRawSystemClockInvalid !== next.isRawSystemClockInvalid ||
       prev.source !== next.source ||
       prev.timeZone !== next.timeZone;
 
@@ -301,10 +434,25 @@ class ClockSyncService {
   }
 
   public getEffectiveNowMs(): number {
-    // Re-evaluate directly so getTodayIso() or callers always reflect fresh time
     const next = this.computeSnapshot();
     this.currentSnapshot = next;
     return next.effectiveNowMs;
+  }
+
+  /**
+   * Returns a valid ISO timestamp only when the active reference clock (system or GPS) is valid.
+   * Prevents saving invalid 2018-era timestamps into DB activity columns.
+   */
+  public getValidTimestampIso(): string | null {
+    const next = this.computeSnapshot();
+    this.currentSnapshot = next;
+    if (next.areDateAlertsPaused || next.isSystemClockReset) {
+      return null;
+    }
+    if (!isYearAtLeast2024(next.effectiveNowMs)) {
+      return null;
+    }
+    return new Date(next.effectiveNowMs).toISOString();
   }
 
   public refreshNow(): ClockSnapshot {
@@ -321,41 +469,72 @@ class ClockSyncService {
   }
 
   public notifyGpsClockSample(gpsTimestampMs: number): void {
-    if (!Number.isFinite(gpsTimestampMs) || gpsTimestampMs < MIN_VALID_CLOCK_MS) return;
-    if (this.trustedAnchorMs !== null && gpsTimestampMs < this.trustedAnchorMs - BACKWARD_SKEW_TOLERANCE_MS) {
+    if (!isYearAtLeast2024(gpsTimestampMs)) return;
+
+    // Never accept an absurd future GPS timestamp compared to a valid (>= 2024) device clock
+    const { nowMs: sysNowMs } = readRawSystemClock();
+    if (isYearAtLeast2024(sysNowMs) && gpsTimestampMs > sysNowMs + 24 * 60 * 60 * 1000) {
       return;
     }
+
+    const gpsDateIso = formatLocalIsoDate(gpsTimestampMs);
+    if (this.dbAnchorDateIso !== null && gpsDateIso < this.dbAnchorDateIso) {
+      return;
+    }
+
     this.gpsSampleMs = gpsTimestampMs;
     this.gpsReceivedAtMonoMs = this.getMonoMs();
-    if (this.trustedAnchorMs === null || gpsTimestampMs > this.trustedAnchorMs) {
-      this.trustedAnchorMs = gpsTimestampMs;
-      writeStoredTrustedClock(gpsTimestampMs);
+    this.refreshInternal(true);
+  }
+
+  /**
+   * Replaces the authoritative DB anchor using ONLY actual recorded event/usage dates
+   * (last use, last part change, last refuel, last km adjustment).
+   * Never accepts future next_change_date values and discards any future candidate
+   * when the raw system clock is already >= 2024.
+   */
+  public setDbAnchorDates(isoStrings: Array<string | null | undefined>): void {
+    let bestMs: number | null = null;
+    let bestDateIso: string | null = null;
+
+    for (const s of isoStrings) {
+      if (!s) continue;
+      const parsed = parseClockCandidate(s);
+      if (!parsed) continue;
+
+      if (
+        bestDateIso === null ||
+        parsed.dateIso > bestDateIso ||
+        (parsed.dateIso === bestDateIso && (bestMs === null || parsed.ms > bestMs))
+      ) {
+        bestMs = parsed.ms;
+        bestDateIso = parsed.dateIso;
+      }
     }
-    this.refreshInternal(false);
+
+    this.dbAnchorMs = bestMs;
+    this.dbAnchorDateIso = bestDateIso;
+    writeStoredDbAnchor(bestMs, bestDateIso);
+    this.refreshInternal(true);
   }
 
   public seedAnchorDates(isoStrings: Array<string | null | undefined>): void {
-    let bestMs = this.trustedAnchorMs ?? 0;
-    for (const s of isoStrings) {
-      if (!s) continue;
-      const parsed = parseDateIsoNoonMs(s);
-      if (parsed !== null && parsed >= MIN_VALID_CLOCK_MS && parsed > bestMs) {
-        bestMs = parsed;
-      }
-    }
-    if (bestMs >= MIN_VALID_CLOCK_MS && (this.trustedAnchorMs === null || bestMs > this.trustedAnchorMs)) {
-      this.trustedAnchorMs = bestMs;
-      writeStoredTrustedClock(bestMs);
-      this.refreshInternal(false);
-    }
+    this.setDbAnchorDates(isoStrings);
   }
 
-  public resetForTests(trustedAnchorMs: number | null = null): void {
+  public resetForTests(dbAnchorMs: number | null = null): void {
     this.stop();
     this.gpsSampleMs = null;
     this.gpsReceivedAtMonoMs = null;
-    this.trustedAnchorMs = trustedAnchorMs;
+    if (dbAnchorMs !== null && isYearAtLeast2024(dbAnchorMs)) {
+      this.dbAnchorMs = dbAnchorMs;
+      this.dbAnchorDateIso = formatLocalIsoDate(dbAnchorMs);
+    } else {
+      this.dbAnchorMs = null;
+      this.dbAnchorDateIso = null;
+    }
     this.lastSyncedAtMs = null;
+    writeStoredDbAnchor(this.dbAnchorMs, this.dbAnchorDateIso);
     this.currentSnapshot = this.computeSnapshot();
   }
 }

@@ -1,6 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { X, Check, Car } from 'lucide-react';
 import { Vehicle } from '../types';
+import { useModalFocusAndScrollLock } from '../hooks/useModalFocusAndScrollLock';
+import { TouchScrollContainer } from './TouchScrollContainer';
 
 interface VehicleModalProps {
   isOpen: boolean;
@@ -20,6 +22,9 @@ export const VehicleModal: React.FC<VehicleModalProps> = ({
   const [km, setKm] = useState('50000');
   const [tank, setTank] = useState('55');
   const [consumption, setConsumption] = useState('11.5');
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+
+  useModalFocusAndScrollLock(isOpen, dialogRef);
 
   useEffect(() => {
     if (isOpen) {
@@ -55,13 +60,15 @@ export const VehicleModal: React.FC<VehicleModalProps> = ({
 
   return (
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
       aria-labelledby="vehicle-modal-title"
-      className="fixed top-0 right-0 bottom-0 left-0 z-50 flex items-center justify-center p-4 bg-black/80 animate-in fade-in duration-150"
+      tabIndex={-1}
+      className="fixed top-0 right-0 bottom-0 left-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80 animate-in fade-in duration-150"
     >
-      <div className="cockpit-modal w-full max-w-lg rounded-3xl p-6 shadow-2xl flex flex-col space-y-5 max-h-[92vh] overflow-y-auto min-w-0">
-        <div className="flex items-center justify-between space-x-3 pb-2 border-b cockpit-divider min-w-0">
+      <div className="cockpit-modal cockpit-modal-frame w-full max-w-lg p-4 sm:p-6 shadow-2xl flex flex-col min-w-0">
+        <div className="flex items-center justify-between space-x-3 pb-3 border-b cockpit-divider min-w-0 shrink-0">
           <div className="flex items-center space-x-3 min-w-0 flex-1">
             <div className="w-12 h-12 rounded-2xl bg-accent/15 border border-accent/30 text-[var(--accent-text)] flex items-center justify-center shrink-0">
               <Car size={26} />
@@ -79,101 +86,107 @@ export const VehicleModal: React.FC<VehicleModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Fechar"
-            className="cockpit-btn-secondary w-14 h-14 rounded-2xl flex items-center justify-center shrink-0"
+            className="cockpit-btn-secondary w-14 h-14 min-w-[56px] min-h-[56px] flex items-center justify-center shrink-0"
           >
             <X size={26} />
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="flex flex-col space-y-4 min-w-0">
-          <div>
-            <label className="block text-[14px] font-semibold cockpit-text-secondary mb-1.5">
-              Modelo / Nome do Carro *
-            </label>
-            <input
-              type="text"
-              required
-              placeholder="Ex: Corolla XEi 2.0"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              className="cockpit-input w-full h-14 px-4 rounded-2xl focus:border-[var(--accent)] focus:outline-none text-lg font-semibold"
-            />
-          </div>
-
-          <div className="cockpit-2col-grid">
-            <div className="min-w-0">
+        <form onSubmit={handleSubmit} className="flex-1 min-h-0 flex flex-col min-w-0 mt-3">
+          <TouchScrollContainer
+            className="flex-1 min-h-0"
+            contentClassName="flex flex-col space-y-4 pr-1 pb-2"
+            ariaLabel="Formulário de veículo"
+          >
+            <div>
               <label className="block text-[14px] font-semibold cockpit-text-secondary mb-1.5">
-                Placa
+                Modelo / Nome do Carro *
               </label>
               <input
                 type="text"
-                placeholder="Ex: BRA2E19"
-                value={plate}
-                onChange={(e) => setPlate(e.target.value.toUpperCase())}
-                className="cockpit-input w-full h-14 px-4 rounded-2xl focus:border-[var(--accent)] focus:outline-none text-lg font-mono-numbers uppercase"
-              />
-            </div>
-            <div className="min-w-0">
-              <label className="block text-[14px] font-semibold cockpit-text-secondary mb-1.5">
-                Odômetro Atual (km) *
-              </label>
-              <input
-                type="number"
                 required
-                min="0"
-                value={km}
-                onChange={(e) => setKm(e.target.value)}
-                className="cockpit-input w-full h-14 px-4 rounded-2xl focus:border-[var(--accent)] focus:outline-none text-lg font-mono-numbers font-bold"
+                placeholder="Ex: Corolla XEi 2.0"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                className="cockpit-input w-full h-[52px] px-4 focus:border-[var(--accent)] focus:outline-none text-lg font-semibold"
               />
             </div>
-          </div>
 
-          <div className="cockpit-2col-grid">
-            <div className="min-w-0">
-              <label className="block text-[14px] font-semibold cockpit-text-secondary mb-1.5">
-                Tanque (Litros) *
-              </label>
-              <input
-                type="number"
-                required
-                inputMode="decimal"
-                step="any"
-                min="1"
-                max="500"
-                value={tank}
-                onChange={(e) => setTank(e.target.value)}
-                className="cockpit-input w-full h-14 px-4 rounded-2xl focus:border-[var(--accent)] focus:outline-none text-lg font-mono-numbers font-bold"
-              />
+            <div className="cockpit-2col-grid">
+              <div className="min-w-0">
+                <label className="block text-[14px] font-semibold cockpit-text-secondary mb-1.5">
+                  Placa
+                </label>
+                <input
+                  type="text"
+                  placeholder="Ex: BRA2E19"
+                  value={plate}
+                  onChange={(e) => setPlate(e.target.value.toUpperCase())}
+                  className="cockpit-input w-full h-[52px] px-4 focus:border-[var(--accent)] focus:outline-none text-lg font-mono-numbers uppercase"
+                />
+              </div>
+              <div className="min-w-0">
+                <label className="block text-[14px] font-semibold cockpit-text-secondary mb-1.5">
+                  Odômetro Atual (km) *
+                </label>
+                <input
+                  type="number"
+                  required
+                  min="0"
+                  value={km}
+                  onChange={(e) => setKm(e.target.value)}
+                  className="cockpit-input w-full h-[52px] px-4 focus:border-[var(--accent)] focus:outline-none text-lg font-mono-numbers font-bold"
+                />
+              </div>
             </div>
-            <div className="min-w-0">
-              <label className="block text-[14px] font-semibold cockpit-text-secondary mb-1.5">
-                Consumo Médio (km/L) *
-              </label>
-              <input
-                type="number"
-                required
-                inputMode="decimal"
-                step="any"
-                min="1"
-                max="60"
-                value={consumption}
-                onChange={(e) => setConsumption(e.target.value)}
-                className="cockpit-input w-full h-14 px-4 rounded-2xl focus:border-[var(--accent)] focus:outline-none text-lg font-mono-numbers font-bold"
-              />
-            </div>
-          </div>
 
-          <div className="cockpit-2col-grid pt-3">
+            <div className="cockpit-2col-grid">
+              <div className="min-w-0">
+                <label className="block text-[14px] font-semibold cockpit-text-secondary mb-1.5">
+                  Tanque (Litros) *
+                </label>
+                <input
+                  type="number"
+                  required
+                  inputMode="decimal"
+                  step="any"
+                  min="1"
+                  max="500"
+                  value={tank}
+                  onChange={(e) => setTank(e.target.value)}
+                  className="cockpit-input w-full h-[52px] px-4 focus:border-[var(--accent)] focus:outline-none text-lg font-mono-numbers font-bold"
+                />
+              </div>
+              <div className="min-w-0">
+                <label className="block text-[14px] font-semibold cockpit-text-secondary mb-1.5">
+                  Consumo Médio (km/L) *
+                </label>
+                <input
+                  type="number"
+                  required
+                  inputMode="decimal"
+                  step="any"
+                  min="1"
+                  max="60"
+                  value={consumption}
+                  onChange={(e) => setConsumption(e.target.value)}
+                  className="cockpit-input w-full h-[52px] px-4 focus:border-[var(--accent)] focus:outline-none text-lg font-mono-numbers font-bold"
+                />
+              </div>
+            </div>
+          </TouchScrollContainer>
+
+          <div className="cockpit-2col-grid pt-3 border-t cockpit-divider shrink-0">
             <button
               type="button"
               onClick={onClose}
-              className="cockpit-btn-secondary h-16 rounded-2xl font-bold text-base active:scale-98 transition-all"
+              className="cockpit-btn-secondary h-14 min-h-[56px] font-bold text-base active:scale-98 transition-all"
             >
               Cancelar
             </button>
             <button
               type="submit"
-              className="h-16 rounded-2xl bg-[var(--accent)] hover:brightness-110 active:scale-98 text-[var(--accent-fg)] font-extrabold text-base shadow-[0_0_20px_rgba(var(--accent-rgb),0.4)] flex items-center justify-center space-x-2 transition-all"
+              className="cockpit-btn-primary h-14 min-h-[56px] hover:brightness-110 active:scale-98 font-extrabold text-base flex items-center justify-center space-x-2 transition-all"
             >
               <Check size={24} strokeWidth={3} />
               <span>Salvar</span>

@@ -20,23 +20,24 @@ export interface Part {
   vehicle_id: number;
   name: string;
   category: CategoryType;
-  interval_km: number;
-  interval_months: number;
-  interval_days: number; // 0 = desativado
   last_change_km: number;
   last_change_date: string; // YYYY-MM-DD
-  due_date: string; // YYYY-MM-DD opcional ('' = desativado)
+  next_change_km: number | null; // null = sem próxima troca por km
+  next_change_date: string; // YYYY-MM-DD ou '' = sem próxima troca por data
 }
 
 export interface PartWithStats extends Part {
-  wearPercent: number; // 0 - 100+
-  lifeRemainingPercent: number; // 100 - wearPercent (clamped at 0)
-  status: StatusType; // ok (<80%), warning (80-99%), expired (>=100%)
-  remainingKm: number;
-  remainingDays: number;
+  wearPercent: number; // 0 - 100+ (maior avanço entre km e data)
+  lifeRemainingPercent: number; // 100 - wearPercent (0 se vencida)
+  status: StatusType; // ok | warning (Trocar em breve) | expired (Vencida)
+  remainingKm: number; // sempre >= 0
+  remainingDays: number; // sempre >= 0
+  hasNextKm: boolean;
+  hasNextDate: boolean;
   primaryMetric: 'km' | 'time';
-  shortDueText: string; // "Vencida", "Faltam X km", "Faltam X dias"
-  targetDueDate: string; // Data prevista/fixa de vencimento (YYYY-MM-DD ou '')
+  shortDueText: string; // "Faltam 350 km", "Faltam 20 dias", "Vencida há 12 dias", "Vencida há 300 km"
+  targetDueDate: string; // next_change_date (YYYY-MM-DD ou '')
+  dateAlertsPaused?: boolean;
 }
 
 export interface MaintenanceRecord {
@@ -49,6 +50,8 @@ export interface MaintenanceRecord {
 
 export type ThemeType = 'amber' | 'emerald' | 'crimson' | 'cobalt' | 'violet' | 'navy';
 export type BgStyleType = 'white' | 'gray' | 'gradient' | 'oled';
+export type PanelStyleType = 'default' | 'rally' | 'scandi' | 'stealth';
+export type StealthAccentType = 'phosphor' | 'amber' | 'crimson';
 
 export type TripOrigin = 'auto' | 'manual';
 
@@ -66,6 +69,11 @@ export interface TripRecord {
 export interface AppSettings {
   theme: ThemeType;
   bgStyle: BgStyleType;
+  panelStyle: PanelStyleType;
+  stealthAccent: StealthAccentType;
+  autoStealthNight: boolean;
+  autoStealthStartHour: number;
+  autoStealthEndHour: number;
   githubRepo?: string;
   gpsEnabled: boolean;
   gpsCalibrationFactor: number;
@@ -73,5 +81,10 @@ export interface AppSettings {
   gpsLastKmVehicleId?: number | null;
   autoUpdateEnabled: boolean;
   lastUpdateCheckAt?: string | null;
+  lastAppUseAt?: string | null;
+  lastFuelAt?: string | null;
+  lastKmAdjustedAt?: string | null;
+  alertWarningKm: number;
+  alertWarningDays: number;
   schemaVersion?: number;
 }

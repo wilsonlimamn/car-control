@@ -34,12 +34,12 @@ function makePart(overrides: Partial<PartWithStats>): PartWithStats {
     vehicle_id: 1,
     name: 'Óleo do Motor',
     category: 'motor',
-    interval_km: 10000,
-    interval_months: 6,
-    interval_days: 0,
     last_change_km: 40000,
     last_change_date: '2026-01-01',
-    due_date: '',
+    next_change_km: 50000,
+    next_change_date: '2026-07-01',
+    hasNextKm: true,
+    hasNextDate: true,
     wearPercent: 50,
     lifeRemainingPercent: 50,
     status: 'ok',
@@ -84,6 +84,9 @@ function makeBaseAlertInput(overrides: Partial<BuildStripAlertsInput> = {}): Bui
       effectiveNowMs: Date.now(),
       systemNowMs: Date.now(),
       isSystemClockReset: false,
+      areDateAlertsPaused: false,
+      isRawSystemClockInvalid: false,
+      dbAnchorDateIso: null,
       source: 'system',
       todayIso: '2026-12-06',
       dateText: '06/12/2026',
@@ -338,5 +341,74 @@ describe('buildOrderedStripAlerts', () => {
     expect(alerts[0].title).toBe('Backup restaurado ✔');
     expect(alerts[1].title).toBe('Faça um backup');
     expect(alerts[1].detail).toContain('9 dias');
+  });
+
+  it('mostra "Relógio do aparelho desajustado: alertas por data pausados", mantém alerta só por km e remove aviso ao normalizar', async () => {
+    const { calculatePartStats } = await import('../calculations');
+
+    const dateOnlyExpiredRaw = {
+      id: 1,
+      vehicle_id: 1,
+      name: 'Bateria 12V',
+      category: 'eletrica' as const,
+      last_change_km: 50000,
+      last_change_date: '2024-01-01',
+      next_change_km: null,
+      next_change_date: '2026-07-01',
+    };
+    const kmExpiredRaw = {
+      id: 2,
+      vehicle_id: 1,
+      name: 'Óleo do Motor',
+      category: 'motor' as const,
+      last_change_km: 50000,
+      last_change_date: '2026-08-01',
+      next_change_km: 60000,
+      next_change_date: '2027-08-01',
+    };
+
+    const refDec09 = new Date(2026, 11, 9, 12, 0, 0);
+    const pausedParts = [
+      calculatePartStats(dateOnlyExpiredRaw, 60500, refDec09, 500, 30, { pauseDateAlerts: true }),
+      calculatePartStats(kmExpiredRaw, 60500, refDec09, 500, 30, { pauseDateAlerts: true }),
+    ];
+
+    const pausedAlerts = buildOrderedStripAlerts(
+      makeBaseAlertInput({
+        parts: pausedParts,
+        clockSnapshot: {
+          effectiveNowMs: refDec09.getTime(),
+          systemNowMs: new Date(2018, 0, 1, 0, 0, 0).getTime(),
+          isSystemClockReset: true,
+          areDateAlertsPaused: true,
+          isRawSystemClockInvalid: true,
+          dbAnchorDateIso: '2026-12-09',
+          source: 'saved-fallback',
+          todayIso: '2026-12-09',
+          dateText: '09/12/2026',
+          timeText: '12:00',
+          dateTimeShort: '09/12/26 · 12:00',
+          systemDateText: '01/01/2018',
+          timeZone: 'America/Sao_Paulo',
+          autoTimeEnabled: true,
+          lastSyncedAtMs: null,
+        },
+      })
+    );
+
+    expect(pausedAlerts.map((a) => a.id)).toEqual(['sys-clock-reset', 'part-exp-2']);
+    expect(pausedAlerts[0].title).toBe('Relógio do aparelho desajustado: alertas por data pausados');
+
+    // Retoma quando o relógio volta a ficar válido
+    const resumedParts = [
+      calculatePartStats(dateOnlyExpiredRaw, 60500, refDec09, 500, 30, { pauseDateAlerts: false }),
+      calculatePartStats(kmExpiredRaw, 60500, refDec09, 500, 30, { pauseDateAlerts: false }),
+    ];
+    const resumedAlerts = buildOrderedStripAlerts(
+      makeBaseAlertInput({
+        parts: resumedParts,
+      })
+    );
+    expect(resumedAlerts.map((a) => a.id)).toEqual(['part-exp-1', 'part-exp-2']);
   });
 });

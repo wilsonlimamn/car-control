@@ -11,6 +11,11 @@ import {
 export type AppSettingKey =
   | 'theme'
   | 'bgStyle'
+  | 'panelStyle'
+  | 'stealthAccent'
+  | 'autoStealthNight'
+  | 'autoStealthStartHour'
+  | 'autoStealthEndHour'
   | 'githubRepo'
   | 'gpsEnabled'
   | 'gpsCalibrationFactor'
@@ -18,6 +23,11 @@ export type AppSettingKey =
   | 'gpsLastKmVehicleId'
   | 'autoUpdateEnabled'
   | 'lastUpdateCheckAt'
+  | 'lastAppUseAt'
+  | 'lastFuelAt'
+  | 'lastKmAdjustedAt'
+  | 'alertWarningKm'
+  | 'alertWarningDays'
   | 'schema_version';
 
 export type StoreEngineName = 'sql.js';
@@ -77,28 +87,30 @@ export interface DataStore {
   addFuel(vehicleId: number, addedLitros: number): Promise<void>;
   updateAvgConsumption(vehicleId: number, avgConsumption: number): Promise<void>;
   getParts(vehicleId: number): Promise<Part[]>;
-  renewPart(partId: number, currentKm: number, currentDate: string): Promise<void>;
+  renewPart(
+    partId: number,
+    changeKm: number,
+    changeDate: string,
+    nextChangeKm: number | null,
+    nextChangeDate: string
+  ): Promise<void>;
   updatePart(
     partId: number,
     name: string,
     category: CategoryType,
-    interval_km: number,
-    interval_months: number,
     last_change_km: number,
     last_change_date: string,
-    interval_days?: number,
-    due_date?: string
+    next_change_km: number | null,
+    next_change_date: string
   ): Promise<void>;
   createPart(
     vehicleId: number,
     name: string,
     category: CategoryType,
-    interval_km: number,
-    interval_months: number,
     last_change_km: number,
     last_change_date: string,
-    interval_days?: number,
-    due_date?: string
+    next_change_km: number | null,
+    next_change_date: string
   ): Promise<void>;
   deletePart(partId: number): Promise<void>;
   getHistory(vehicleId: number): Promise<MaintenanceRecord[]>;
@@ -121,6 +133,8 @@ export interface DataStore {
   ): Promise<void>;
   getTrips(veiculoId: number, limit?: number): Promise<TripRecord[]>;
   applyGpsKmIncrement(vehicleId: number, kmToAdd: number, updatedAtIso: string): Promise<number>;
+  getDbClockAnchorDates(): Promise<string[]>;
+  syncClockAndRepairIfNeeded(): Promise<{ repaired: boolean }>;
   loadSampleData(): Promise<Vehicle>;
   resetToDefaults(): Promise<void>;
   exportSqliteBinary(): Promise<Uint8Array>;

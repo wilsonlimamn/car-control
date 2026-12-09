@@ -9,12 +9,10 @@ function makePart(overrides: Partial<Part> = {}): Part {
     vehicle_id: 1,
     name: 'Filtro de Cabine',
     category: 'motor',
-    interval_km: 0,
-    interval_months: 0,
-    interval_days: 0,
     last_change_km: 50000,
     last_change_date: '2026-11-01',
-    due_date: '',
+    next_change_km: null,
+    next_change_date: '',
     ...overrides,
   };
 }
@@ -54,14 +52,14 @@ function setupMockBrowserEnv(initialLs: Record<string, string> = {}) {
   return { mockWindow, lsStore };
 }
 
-describe('calculatePartStats — parâmetros em dias, data fixa e combinados', () => {
-  it('calcula desgaste e previsão de vencimento por intervalo em dias (interval_days)', () => {
+describe('calculatePartStats — modelo de 4 campos e pausa de alertas por data', () => {
+  it('calcula avanço e vencimento por data da próxima troca (next_change_date)', () => {
     const part = makePart({
-      interval_days: 30,
       last_change_date: '2026-11-01',
+      next_change_date: '2026-12-01', // 30 dias após 01/11
     });
 
-    const day15 = calculatePartStats(part, 50000, new Date(2026, 10, 16, 12, 0));
+    const day15 = calculatePartStats(part, 50000, new Date(2026, 10, 16, 12, 0), 500, 10);
     expect(day15.wearPercent).toBe(50);
     expect(day15.remainingDays).toBe(15);
     expect(day15.targetDueDate).toBe('2026-12-01');
@@ -78,11 +76,11 @@ describe('calculatePartStats — parâmetros em dias, data fixa e combinados', (
     expect(overdue3.shortDueText).toBe('Vencida há 3 dias');
   });
 
-  it('calcula desgaste e alerta por data fixa de vencimento (due_date)', () => {
+  it('entra em "Trocar em breve" quando faltarem <= 30 dias ou <= 500 km (padrão ou editável)', () => {
     const part = makePart({
       name: 'Extintor / Revisão IPVA',
       last_change_date: '2026-11-01',
-      due_date: '2026-12-11', // 40 dias após 01/11
+      next_change_date: '2026-12-11', // 40 dias após 01/11
     });
 
     const dec05 = calculatePartStats(part, 50000, new Date(2026, 11, 5, 12, 0)); // faltam 6 dias (34/40 = 85%)
@@ -93,22 +91,81 @@ describe('calculatePartStats — parâmetros em dias, data fixa e combinados', (
     expect(dec05.shortDueText).toBe('Faltam 6 dias');
   });
 
-  it('vence pelo critério mais crítico entre km, meses, dias e data fixa', () => {
+  it('vence e alerta pelo critério que ocorrer primeiro (km ou data), sem números negativos', () => {
     const part = makePart({
-      interval_km: 10000,
-      interval_months: 12,
-      interval_days: 90,
       last_change_km: 50000,
       last_change_date: '2026-11-01',
-      due_date: '2026-12-15',
+      next_change_km: 60000,
+      next_change_date: '2026-12-15',
     });
 
-    // Rodou apenas 500 km (5% por km), mas data fixa está a 5 dias de vencer (39/44 = 89%)
     const stats = calculatePartStats(part, 50500, new Date(2026, 11, 10, 12, 0));
     expect(stats.primaryMetric).toBe('time');
     expect(stats.targetDueDate).toBe('2026-12-15');
     expect(stats.status).toBe('warning');
     expect(stats.shortDueText).toBe('Faltam 5 dias');
+
+    const kmExpired = calculatePartStats(part, 60300, new Date(2026, 10, 20, 12, 0));
+    expect(kmExpired.status).toBe('expired');
+    expect(kmExpired.primaryMetric).toBe('km');
+    expect(kmExpired.remainingKm).toBe(0);
+    expect(kmExpired.shortDueText).toBe('Vencida há 300 km');
+  });
+
+  it('pausa alertas por data quando pauseDateAlerts=true e mantém apenas alertas por km', () => {
+    const dateOnlyExpired = makePart({
+      id: 10,
+      name: 'Bateria 12V',
+      last_change_km: 50000,
+      last_change_date: '2024-01-01',
+      next_change_km: null,
+      next_change_date: '2026-07-01',
+    });
+
+    const pausedDateOnly = calculatePartStats(
+      dateOnlyExpired,
+      55000,
+      new Date(2026, 11, 9, 12, 0),
+      500,
+      30,
+      { pauseDateAlerts: true }
+    );
+    expect(pausedDateOnly.status).toBe('ok');
+    expect(pausedDateOnly.dateAlertsPaused).toBe(true);
+    expect(pausedDateOnly.shortDueText).toBe('Alertas por data pausados');
+
+    const mixedPartDateExpiredKmOk = makePart({
+      id: 11,
+      name: 'Óleo do Motor',
+      last_change_km: 50000,
+      last_change_date: '2024-01-01',
+      next_change_km: 60000,
+      next_change_date: '2026-07-01',
+    });
+
+    const pausedMixed = calculatePartStats(
+      mixedPartDateExpiredKmOk,
+      54000,
+      new Date(2026, 11, 9, 12, 0),
+      500,
+      30,
+      { pauseDateAlerts: true }
+    );
+    expect(pausedMixed.status).toBe('ok');
+    expect(pausedMixed.primaryMetric).toBe('km');
+    expect(pausedMixed.shortDueText).toBe('Faltam 6.000 km');
+
+    const kmExpiredWhilePaused = calculatePartStats(
+      mixedPartDateExpiredKmOk,
+      60450,
+      new Date(2026, 11, 9, 12, 0),
+      500,
+      30,
+      { pauseDateAlerts: true }
+    );
+    expect(kmExpiredWhilePaused.status).toBe('expired');
+    expect(kmExpiredWhilePaused.primaryMetric).toBe('km');
+    expect(kmExpiredWhilePaused.shortDueText).toBe('Vencida há 450 km');
   });
 
   it('addToIsoDate soma meses e dias corretamente sem deslocamento de fuso', () => {
@@ -117,7 +174,7 @@ describe('calculatePartStats — parâmetros em dias, data fixa e combinados', (
   });
 });
 
-describe('clockSync — central multimídia que zera hora ao desligar e sincroniza com internet/GPS', () => {
+describe('clockSync — validação (>= 2024 e >= última data do banco), pausa e recuperação', () => {
   beforeEach(() => {
     vi.useFakeTimers();
   });
@@ -128,43 +185,108 @@ describe('clockSync — central multimídia que zera hora ao desligar e sincroni
     vi.unstubAllGlobals();
   });
 
-  it('detecta relógio zerado (2015), usa âncora salva/GPS e atualiza automaticamente ao conectar internet', () => {
+  it('relógio correto (09/12/2026): usa sempre a data do aparelho mesmo após lixo antigo 30/11/2029 no cache ou next_change_date futuro', () => {
+    const { lsStore } = setupMockBrowserEnv({
+      car_control_trusted_clock_v1: JSON.stringify({
+        trustedMs: new Date(2029, 10, 30, 12, 0, 0).getTime(),
+        savedAtIso: '2029-11-30T15:00:00.000Z',
+      }),
+    });
+
+    vi.setSystemTime(new Date(2026, 11, 9, 10, 30, 0));
+    clockSync.resetForTests(null);
+
+    // Âncoras reais do banco (último uso/troca/abastecimento até ontem) — cache 2029-11-30 descartado
+    clockSync.setDbAnchorDates(['2026-11-20', '2026-12-08']);
+
+    const snap = clockSync.getSnapshot();
+    expect(snap.isSystemClockReset).toBe(false);
+    expect(snap.areDateAlertsPaused).toBe(false);
+    expect(snap.source).toBe('system');
+    expect(snap.todayIso).toBe('2026-12-09');
+    expect(snap.dateText).toBe('09/12/2026');
+    expect(lsStore.get('car_control_trusted_clock_v1')).toBeUndefined();
+  });
+
+  it('relógio de 2018 ou anterior (< 2024): considera inválido, usa última data do banco (sem somar anos/fixo) e pausa alertas por data', () => {
+    setupMockBrowserEnv();
+
+    // Relógio zerado para 2018-01-01 com último registro do banco em 2026-12-08
+    vi.setSystemTime(new Date(2018, 0, 1, 0, 15, 0));
+    clockSync.resetForTests(new Date(2026, 11, 8, 18, 0, 0).getTime());
+
+    const snap = clockSync.getSnapshot();
+    expect(snap.isSystemClockReset).toBe(true);
+    expect(snap.areDateAlertsPaused).toBe(true);
+    expect(snap.source).toBe('saved-fallback');
+    expect(snap.todayIso).toBe('2026-12-08');
+    expect(snap.dateText).toBe('08/12/2026');
+    expect(clockSync.getValidTimestampIso()).toBeNull();
+
+    // Relógio 2023 (< 2024) sem nenhuma data salva no banco: não inventa 2025 nem soma anos
+    vi.setSystemTime(new Date(2023, 5, 10, 9, 0, 0));
+    clockSync.resetForTests(null);
+    const noDbSnap = clockSync.getSnapshot();
+    expect(noDbSnap.isSystemClockReset).toBe(true);
+    expect(noDbSnap.areDateAlertsPaused).toBe(true);
+    expect(noDbSnap.todayIso).toBe('2023-06-10');
+  });
+
+  it('relógio >= 2024 porém anterior à última data gravada no banco: considera inválido, usa última data do banco e pausa alertas por data', () => {
+    setupMockBrowserEnv();
+
+    // Banco tem último abastecimento/uso/troca/ajuste km em 2026-12-08, mas aparelho está em 2026-11-15
+    vi.setSystemTime(new Date(2026, 10, 15, 11, 0, 0));
+    clockSync.resetForTests(null);
+    clockSync.setDbAnchorDates(['2026-11-20', '2026-12-08T14:30:00.000Z']);
+
+    const snap = clockSync.getSnapshot();
+    expect(snap.isSystemClockReset).toBe(true);
+    expect(snap.areDateAlertsPaused).toBe(true);
+    expect(snap.source).toBe('saved-fallback');
+    expect(snap.todayIso).toBe('2026-12-08');
+
+    // No mesmo dia (2026-12-08) mais cedo, é considerado válido (>= última data)
+    vi.setSystemTime(new Date(2026, 11, 8, 9, 0, 0));
+    const sameDaySnap = clockSync.refreshNow();
+    expect(sameDaySnap.isSystemClockReset).toBe(false);
+    expect(sameDaySnap.areDateAlertsPaused).toBe(false);
+    expect(sameDaySnap.todayIso).toBe('2026-12-08');
+  });
+
+  it('retorno do relógio ao normal via GPS ou internet retoma alertas por data e remove aviso automaticamente', () => {
     const { mockWindow } = setupMockBrowserEnv();
 
-    // 1) Primeiro uso com hora válida -> salva âncora confiável
-    vi.setSystemTime(new Date(2026, 11, 2, 10, 0, 0));
-    clockSync.resetForTests(null);
-    const syncedSnap = clockSync.getSnapshot();
-    expect(syncedSnap.isSystemClockReset).toBe(false);
-    expect(syncedSnap.todayIso).toBe('2026-12-02');
-
-    // 2) Simula reboot da central após desligar ACC: sistema volta para 2015-01-01
-    vi.setSystemTime(new Date(2015, 0, 1, 0, 5, 0));
-    clockSync.resetForTests(Date.UTC(2026, 11, 2, 10, 0, 0));
+    // 1) Inicia com relógio zerado em 2018-01-01 e âncora do banco em 2026-12-07
+    vi.setSystemTime(new Date(2018, 0, 1, 0, 5, 0));
+    clockSync.resetForTests(new Date(2026, 11, 7, 10, 0, 0).getTime());
 
     const updates: ClockSnapshot[] = [];
     const unsub = clockSync.subscribe((snap) => updates.push(snap));
 
     const resetSnap = updates[updates.length - 1];
     expect(resetSnap.isSystemClockReset).toBe(true);
+    expect(resetSnap.areDateAlertsPaused).toBe(true);
     expect(resetSnap.source).toBe('saved-fallback');
-    expect(resetSnap.todayIso).toBe('2026-12-02');
+    expect(resetSnap.todayIso).toBe('2026-12-07');
 
-    // 3) Mesmo com sistema em 2015, um fix GPS válido de 03/12/2026 assume como fallback GPS
-    clockSync.notifyGpsClockSample(new Date(2026, 11, 3, 14, 20, 0).getTime());
+    // 2) GPS recebe sinal válido de 08/12/2026 -> retoma alertas por data e remove aviso sozinho
+    clockSync.notifyGpsClockSample(new Date(2026, 11, 8, 14, 20, 0).getTime());
     const gpsSnap = updates[updates.length - 1];
-    expect(gpsSnap.isSystemClockReset).toBe(true);
+    expect(gpsSnap.isSystemClockReset).toBe(false);
+    expect(gpsSnap.areDateAlertsPaused).toBe(false);
     expect(gpsSnap.source).toBe('gps-fallback');
-    expect(gpsSnap.todayIso).toBe('2026-12-03');
+    expect(gpsSnap.todayIso).toBe('2026-12-08');
 
-    // 4) Central recebe internet e Android atualiza relógio via NTP + evento 'online'
-    vi.setSystemTime(new Date(2026, 11, 4, 9, 15, 0));
+    // 3) Se internet atualiza o relógio do Android/sistema para 09/12/2026 ('online'), volta a usar system
+    vi.setSystemTime(new Date(2026, 11, 9, 9, 15, 0));
     mockWindow.dispatchTestEvent('online');
 
     const restoredSnap = updates[updates.length - 1];
     expect(restoredSnap.isSystemClockReset).toBe(false);
+    expect(restoredSnap.areDateAlertsPaused).toBe(false);
     expect(restoredSnap.source).toBe('system');
-    expect(restoredSnap.todayIso).toBe('2026-12-04');
+    expect(restoredSnap.todayIso).toBe('2026-12-09');
     expect(restoredSnap.timeText).toBe('09:15');
 
     unsub();

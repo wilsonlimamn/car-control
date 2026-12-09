@@ -3,6 +3,7 @@ import { Plus, Gauge, Fuel, Droplet, History, Car, Check, Pencil } from 'lucide-
 import { MaintenanceRecord, Vehicle } from '../types';
 import { formatDecimal, formatNumber, formatShortDate } from '../utils/calculations';
 import { ExpandableText } from '../components/ExpandableText';
+import { TouchScrollContainer } from '../components/TouchScrollContainer';
 
 interface VehicleViewProps {
   vehicles: Vehicle[];
@@ -28,7 +29,11 @@ export const VehicleView: React.FC<VehicleViewProps> = ({
   onOpenConsumptionModal,
 }) => {
   return (
-    <div className="flex flex-col space-y-6 w-full max-w-5xl mx-auto pb-16 animate-in fade-in duration-200">
+    <TouchScrollContainer
+      className="flex-1 min-h-0 w-full max-w-5xl mx-auto animate-in fade-in duration-200"
+      contentClassName="flex flex-col space-y-6 pb-12 pr-1"
+      ariaLabel="Veículos e histórico de manutenções"
+    >
       {/* Top Header */}
       <div className="flex flex-wrap items-center justify-between cockpit-wrap-4">
         <div className="min-w-0">
@@ -40,7 +45,7 @@ export const VehicleView: React.FC<VehicleViewProps> = ({
         <button
           type="button"
           onClick={onOpenAddVehicle}
-          className="min-h-[56px] px-6 rounded-2xl bg-[var(--accent)] hover:brightness-110 active:scale-95 text-[var(--accent-fg)] font-black text-base sm:text-lg shadow-[0_0_24px_rgba(var(--accent-rgb),0.4)] flex items-center justify-center space-x-2 transition-all shrink-0"
+          className="cockpit-btn-primary min-h-[56px] px-6 hover:brightness-110 active:scale-95 font-black text-base sm:text-lg flex items-center justify-center space-x-2 transition-all shrink-0"
         >
           <Plus size={22} strokeWidth={3} />
           <span>Adicionar Veículo</span>
@@ -55,9 +60,9 @@ export const VehicleView: React.FC<VehicleViewProps> = ({
             <div
               key={v.id}
               onClick={() => onSelectVehicle(v.id)}
-              className={`cockpit-card rounded-3xl p-5 sm:p-6 cursor-pointer transition-all border-2 min-w-0 overflow-hidden ${
+              className={`cockpit-card p-5 sm:p-6 cursor-pointer transition-all border-2 min-w-0 ${
                 isActive
-                  ? 'border-[var(--accent)] shadow-[0_0_28px_rgba(var(--accent-rgb),0.35)]'
+                  ? 'border-[var(--accent)]'
                   : 'hover:opacity-95'
               }`}
             >
@@ -134,10 +139,10 @@ export const VehicleView: React.FC<VehicleViewProps> = ({
       </div>
 
       {/* Bloco Combustível & Odômetro do Veículo Ativo */}
-      <div className="cockpit-card rounded-3xl p-6 sm:p-8 flex flex-col space-y-6">
+      <div className="cockpit-card p-6 sm:p-8 flex flex-col space-y-6">
         <div className="flex flex-wrap items-center justify-between cockpit-wrap-4">
           <div className="flex items-center space-x-4 min-w-0">
-            <div className="w-14 h-14 rounded-2xl bg-accent/15 border border-accent/30 text-[var(--accent-text)] flex items-center justify-center shrink-0">
+            <div className="cockpit-subcard w-14 h-14 text-[var(--accent-text)] flex items-center justify-center shrink-0">
               <Fuel size={30} />
             </div>
             <div className="min-w-0">
@@ -150,7 +155,7 @@ export const VehicleView: React.FC<VehicleViewProps> = ({
           <button
             type="button"
             onClick={onOpenKmModal}
-            className="cockpit-btn-secondary min-h-[60px] px-6 rounded-2xl active:scale-95 font-black text-base sm:text-lg flex items-center space-x-2.5 transition-all shrink-0"
+            className="cockpit-btn-odo min-h-[60px] px-6 active:scale-95 font-black text-base sm:text-lg flex items-center space-x-2.5 transition-all shrink-0"
           >
             <Gauge size={22} />
             <span>Atualizar Odômetro</span>
@@ -159,7 +164,7 @@ export const VehicleView: React.FC<VehicleViewProps> = ({
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5 pt-2">
           {/* Nível do Tanque */}
-          <div className="cockpit-subcard p-5 sm:p-6 rounded-3xl flex flex-col justify-between space-y-5 min-w-0">
+          <div className="cockpit-subcard p-5 sm:p-6 flex flex-col justify-between space-y-5 min-w-0">
             <div className="min-w-0">
               <span className="text-[14px] uppercase tracking-wider cockpit-text-muted font-black block mb-1">
                 Volume Atual no Tanque
@@ -177,15 +182,15 @@ export const VehicleView: React.FC<VehicleViewProps> = ({
             <button
               type="button"
               onClick={onOpenFuelLevelModal}
-              className="cockpit-btn-secondary w-full min-h-[60px] px-4 rounded-2xl active:scale-98 font-black text-base sm:text-lg flex items-center justify-center space-x-2 transition-all"
+              className="cockpit-btn-secondary w-full min-h-[60px] px-4 active:scale-98 font-black text-base sm:text-lg flex items-center justify-center space-x-2 transition-all"
             >
-              <Droplet size={20} className="text-cyan-500 shrink-0" />
+              <Droplet size={20} className="cockpit-droplet-icon shrink-0" />
               <span className="truncate">Ajustar Nível do Tanque (L)</span>
             </button>
           </div>
 
           {/* Consumo Médio */}
-          <div className="cockpit-subcard p-5 sm:p-6 rounded-3xl flex flex-col justify-between space-y-5 min-w-0">
+          <div className="cockpit-subcard p-5 sm:p-6 flex flex-col justify-between space-y-5 min-w-0">
             <div className="min-w-0">
               <span className="text-[14px] uppercase tracking-wider cockpit-text-muted font-black block mb-1">
                 Consumo Médio do Veículo
@@ -201,17 +206,17 @@ export const VehicleView: React.FC<VehicleViewProps> = ({
             <button
               type="button"
               onClick={onOpenConsumptionModal}
-              className="cockpit-btn-secondary w-full min-h-[60px] px-4 rounded-2xl active:scale-98 font-black text-base sm:text-lg flex items-center justify-center space-x-2 transition-all"
+              className="cockpit-btn-secondary w-full min-h-[60px] px-4 active:scale-98 font-black text-base sm:text-lg flex items-center justify-center space-x-2 transition-all"
             >
-              <Fuel size={20} className="text-amber-500 shrink-0" />
+              <Fuel size={20} className="text-[var(--accent-text)] shrink-0" />
               <span className="truncate">Editar Consumo Médio (km/L)</span>
             </button>
           </div>
         </div>
       </div>
 
-      {/* Histórico das Últimas Trocas */}
-      <div className="cockpit-card rounded-3xl p-6 sm:p-8 flex flex-col space-y-5 overflow-hidden">
+      {/* Histórico das Últimas Trocas com área dedicada de rolagem tátil */}
+      <div className="cockpit-card p-6 sm:p-8 flex flex-col space-y-5">
         <div className="flex items-center space-x-3">
           <div className="cockpit-subcard w-12 h-12 rounded-2xl flex items-center justify-center cockpit-text-secondary shrink-0">
             <History size={26} />
@@ -228,7 +233,11 @@ export const VehicleView: React.FC<VehicleViewProps> = ({
             Nenhuma troca registrada ainda para este veículo.
           </div>
         ) : (
-          <div className="overflow-x-auto">
+          <TouchScrollContainer
+            className="max-h-[340px]"
+            contentClassName="pr-1"
+            ariaLabel="Histórico de trocas"
+          >
             <table className="w-full text-left border-collapse table-fixed sm:table-auto">
               <thead>
                 <tr className="border-b cockpit-divider text-[14px] font-black cockpit-text-muted uppercase tracking-wider">
@@ -253,9 +262,9 @@ export const VehicleView: React.FC<VehicleViewProps> = ({
                 ))}
               </tbody>
             </table>
-          </div>
+          </TouchScrollContainer>
         )}
       </div>
-    </div>
+    </TouchScrollContainer>
   );
 };

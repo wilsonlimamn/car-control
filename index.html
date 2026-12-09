@@ -19,7 +19,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=JetBrains+Mono:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&display=swap"
       rel="stylesheet"
       media="print"
       onload="this.media='all'"
@@ -40,6 +40,54 @@
         background: #f59e0b;
         -webkit-animation: bootBarSlide 1.35s ease-in-out infinite;
         animation: bootBarSlide 1.35s ease-in-out infinite;
+      }
+      [data-panel-style="rally"] #app-boot-splash,
+      [data-panel-style="rally"] body {
+        background: #0c0d10 !important;
+        color: #f8fafc !important;
+      }
+      [data-panel-style="rally"] #boot-progress-bar {
+        background: #f97316;
+      }
+      [data-panel-style="scandi"] #app-boot-splash,
+      [data-panel-style="scandi"] body {
+        background: #141a24 !important;
+        color: #f8fafc !important;
+      }
+      [data-panel-style="scandi"] #boot-progress-bar {
+        background: #38bdf8;
+      }
+      [data-panel-style="stealth"] #app-boot-splash,
+      [data-panel-style="stealth"] body {
+        background: #030806 !important;
+        color: #dcfce7 !important;
+      }
+      [data-panel-style="stealth"] #boot-progress-bar {
+        background: #14b8a6;
+      }
+      [data-panel-style="stealth"][data-stealth-accent="amber"] #app-boot-splash,
+      [data-panel-style="stealth"][data-stealth-accent="amber"] body {
+        background: #070604 !important;
+        color: #fef3c7 !important;
+      }
+      [data-panel-style="stealth"][data-stealth-accent="amber"] #boot-progress-bar {
+        background: #f59e0b;
+      }
+      [data-panel-style="stealth"][data-stealth-accent="crimson"] #app-boot-splash,
+      [data-panel-style="stealth"][data-stealth-accent="crimson"] body {
+        background: #080404 !important;
+        color: #fee2e2 !important;
+      }
+      [data-panel-style="stealth"][data-stealth-accent="crimson"] #boot-progress-bar {
+        background: #dc2626;
+      }
+      [data-panel-style="default"][data-bg-style="white"] #app-boot-splash,
+      [data-panel-style="default"][data-bg-style="white"] body {
+        background: #e8edf4 !important;
+        color: #0f172a !important;
+      }
+      [data-panel-style="default"][data-bg-style="white"] #boot-status-text {
+        color: #334155 !important;
       }
       .low-perf #boot-progress-bar {
         -webkit-animation: none !important;
@@ -161,6 +209,31 @@
           var lpAuto = lpAutoRaw ? JSON.parse(lpAutoRaw) : null;
           if (lpPref === 'on' || (lpPref === 'auto' && lpAuto && lpAuto.lowPerf)) {
             document.documentElement.classList.add('low-perf');
+          }
+        } catch (e) {}
+
+        try {
+          var psRaw = localStorage.getItem('car_control_panel_style_cache_v1');
+          var psObj = psRaw ? JSON.parse(psRaw) : null;
+          var basePs = (psObj && (psObj.panelStyle === 'rally' || psObj.panelStyle === 'scandi' || psObj.panelStyle === 'stealth' || psObj.panelStyle === 'default')) ? psObj.panelStyle : 'default';
+          var stAccent = (psObj && (psObj.stealthAccent === 'phosphor' || psObj.stealthAccent === 'amber' || psObj.stealthAccent === 'crimson')) ? psObj.stealthAccent : 'phosphor';
+          var effPs = basePs;
+          if (psObj && psObj.autoStealthNight) {
+            var nowHr = new Date().getHours();
+            var startHr = typeof psObj.autoStealthStartHour === 'number' ? psObj.autoStealthStartHour : 18;
+            var endHr = typeof psObj.autoStealthEndHour === 'number' ? psObj.autoStealthEndHour : 6;
+            if (startHr !== endHr) {
+              var inWin = startHr > endHr ? (nowHr >= startHr || nowHr < endHr) : (nowHr >= startHr && nowHr < endHr);
+              if (inWin) effPs = 'stealth';
+            }
+          }
+          document.documentElement.setAttribute('data-panel-style', effPs);
+          document.documentElement.setAttribute('data-stealth-accent', stAccent);
+          if (psObj && psObj.theme) {
+            document.documentElement.setAttribute('data-color-theme', psObj.theme);
+          }
+          if (psObj && psObj.bgStyle) {
+            document.documentElement.setAttribute('data-bg-style', psObj.bgStyle);
           }
         } catch (e) {}
 

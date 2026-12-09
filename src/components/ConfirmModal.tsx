@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import { AlertTriangle, Check, X } from 'lucide-react';
+import { useModalFocusAndScrollLock } from '../hooks/useModalFocusAndScrollLock';
 
 interface ConfirmModalProps {
   isOpen: boolean;
@@ -22,17 +23,22 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
   onConfirm,
   onCancel,
 }) => {
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useModalFocusAndScrollLock(isOpen, dialogRef);
+
   if (!isOpen) return null;
 
   return (
     <div
+      ref={dialogRef}
       role="alertdialog"
       aria-modal="true"
       aria-labelledby="confirm-modal-title"
       aria-describedby="confirm-modal-desc"
-      className="fixed top-0 right-0 bottom-0 left-0 z-50 flex items-center justify-center p-4 bg-black/80 animate-in fade-in duration-150"
+      tabIndex={-1}
+      className="fixed top-0 right-0 bottom-0 left-0 z-[60] flex items-center justify-center p-4 bg-black/80 animate-in fade-in duration-150"
     >
-      <div className="cockpit-modal w-full max-w-md rounded-3xl p-6 shadow-2xl flex flex-col space-y-5">
+      <div className="cockpit-modal w-full max-w-md p-6 shadow-2xl flex flex-col space-y-5">
         <div className="flex items-start space-x-4">
           <div
             className={`w-14 h-14 rounded-2xl flex items-center justify-center shrink-0 ${
@@ -57,7 +63,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
           <button
             type="button"
             onClick={onCancel}
-            className="cockpit-btn-secondary h-16 rounded-2xl font-bold text-base active:scale-98 transition-all flex items-center justify-center space-x-2"
+            className="cockpit-btn-secondary h-16 min-h-[56px] font-bold text-base active:scale-98 transition-all flex items-center justify-center space-x-2"
           >
             <X size={22} />
             <span>{cancelLabel}</span>
@@ -65,10 +71,10 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
           <button
             type="button"
             onClick={onConfirm}
-            className={`h-16 rounded-2xl font-extrabold text-base active:scale-98 transition-all flex items-center justify-center space-x-2 ${
+            className={`h-16 min-h-[56px] font-extrabold text-base active:scale-98 transition-all flex items-center justify-center space-x-2 ${
               isDestructive
-                ? 'bg-red-600 hover:bg-red-500 text-white shadow-[0_0_20px_rgba(239,68,68,0.4)]'
-                : 'bg-[var(--accent)] hover:brightness-110 text-[var(--accent-fg)] shadow-[0_0_20px_rgba(var(--accent-rgb),0.4)]'
+                ? 'cockpit-btn-alert-close'
+                : 'cockpit-btn-primary hover:brightness-110'
             }`}
           >
             <Check size={22} strokeWidth={3} />

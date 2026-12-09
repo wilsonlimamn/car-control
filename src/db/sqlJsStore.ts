@@ -11,8 +11,16 @@ import {
   setBootAsmMode,
   setCachedSqlEngine,
 } from '../utils/diagnostics';
-import { formatDateDDMMYYYY, readAutoBackupBytes, savePreMigrationBackup } from './backupManager';
-import { getTodayIso } from '../utils/calculations';
+import { clockSync } from '../utils/clockSync';
+import {
+  formatDateDDMMYYYY,
+  readAutoBackupBytes,
+  saveManualOrAutoBackup,
+  savePreMigrationBackup,
+} from './backupManager';
+import { addToIsoDate, getTodayIso, isValidIsoDate } from '../utils/calculations';
+import { syncPanelStyleBootCache } from '../utils/panelStyle';
+import { collectDbClockAnchorDates, repairCorruptedFutureDates } from './dateRepair';
 import {
   idbDelete,
   idbGet,
@@ -383,9 +391,70 @@ export class SqlJsStore implements DataStore {
     };
   }
 
+  private recordActivityTimestamp(
+    db: Database,
+    key: 'lastAppUseAt' | 'lastFuelAt' | 'lastKmAdjustedAt',
+    forceWrite = true
+  ): boolean {
+    const validIso = clockSync.getValidTimestampIso();
+    if (!validIso) return false;
+
+    if (!forceWrite) {
+      const existingRows = this.queryRows<{ value: string }>(
+        db,
+        'SELECT value FROM settings WHERE key = ? LIMIT 1',
+        [key]
+      );
+      const existing = existingRows[0]?.value?.trim();
+      if (existing) {
+        const existingMs = new Date(existing).getTime();
+        const validMs = new Date(validIso).getTime();
+        if (
+          Number.isFinite(existingMs) &&
+          Number.isFinite(validMs) &&
+          existing.slice(0, 10) === validIso.slice(0, 10) &&
+          Math.abs(validMs - existingMs) < 5 * 60 * 1000
+        ) {
+          return false;
+        }
+      }
+    }
+
+    db.run('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', [key, validIso]);
+    return true;
+  }
+
+  private recordLastAppUseIfVehiclesExist(db: Database): boolean {
+    const cntRows = this.queryRows<{ cnt: number }>(db, 'SELECT COUNT(*) AS cnt FROM vehicles');
+    if ((cntRows[0]?.cnt || 0) <= 0) return false;
+    return this.recordActivityTimestamp(db, 'lastAppUseAt', false);
+  }
+
+  private async runRepairOnDb(db: Database): Promise<boolean> {
+    const res = await repairCorruptedFutureDates(db, {
+      autoDetectBugOnly: true,
+      saveBackup: async (bytes, meta) => {
+        await saveManualOrAutoBackup(bytes, {
+          reason: 'pre-repair',
+          vehicleKm: meta.vehicleKm,
+          vehicleName: meta.vehicleName,
+          partsCount: meta.partsCount,
+          nowMs: meta.nowMs,
+        });
+      },
+    });
+    if (res.repaired) {
+      recordBootWarning(
+        `Datas futuras corrigidas automaticamente (peças: ${res.repairedPartsCount}, histórico: ${res.repairedHistoryCount}, ajustes: ${res.repairedSettingsCount}).`
+      );
+    }
+    return res.repaired;
+  }
+
   private ensureAlinhamentoPart(db: Database): boolean {
     let changed = false;
-    const todayStr = new Date().toISOString().split('T')[0];
+    const todayStr = getTodayIso();
+    const nextDateStr = addToIsoDate(todayStr, 6, 0);
     const vehicles = this.queryRows<Vehicle>(db, 'SELECT id, current_km FROM vehicles');
     for (const v of vehicles) {
       const existing = this.queryRows<{ id: number }>(
@@ -394,10 +463,11 @@ export class SqlJsStore implements DataStore {
         [v.id]
       );
       if (existing.length === 0) {
+        const lastKm = v.current_km || 0;
         db.run(
-          `INSERT INTO parts (vehicle_id, name, category, interval_km, interval_months, last_change_km, last_change_date)
+          `INSERT INTO parts (vehicle_id, name, category, last_change_km, last_change_date, next_change_km, next_change_date)
            VALUES (?, ?, ?, ?, ?, ?, ?)`,
-          [v.id, 'Alinhamento', 'pneus', 10000, 6, v.current_km || 0, todayStr]
+          [v.id, 'Alinhamento', 'pneus', lastKm, todayStr, lastKm + 10000, nextDateStr]
         );
         changed = true;
       }
@@ -431,18 +501,25 @@ export class SqlJsStore implements DataStore {
 
         if (Array.isArray(parsed.parts)) {
           for (const p of parsed.parts) {
+            const legacyIntKm = Number((p as unknown as { interval_km?: number }).interval_km || 0);
+            const legacyIntMonths = Number((p as unknown as { interval_months?: number }).interval_months || 0);
+            const nextKm = legacyIntKm > 0 ? p.last_change_km + legacyIntKm : null;
+            const nextDate =
+              legacyIntMonths > 0 && isValidIsoDate(p.last_change_date)
+                ? addToIsoDate(p.last_change_date, legacyIntMonths, 0)
+                : '';
             db.run(
-              `INSERT INTO parts (id, vehicle_id, name, category, interval_km, interval_months, last_change_km, last_change_date)
+              `INSERT INTO parts (id, vehicle_id, name, category, last_change_km, last_change_date, next_change_km, next_change_date)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
               [
                 p.id,
                 p.vehicle_id,
                 p.name,
                 p.category,
-                p.interval_km,
-                p.interval_months,
                 p.last_change_km,
                 p.last_change_date,
+                nextKm,
+                nextDate,
               ]
             );
           }
@@ -556,8 +633,20 @@ export class SqlJsStore implements DataStore {
         }
       }
 
+      const repairedFuture = await this.runRepairOnDb(db);
+      if (repairedFuture) {
+        shouldPersistNow = true;
+      }
+
+      // Seed clockSync with real recorded DB dates before inserting any missing default part
+      clockSync.setDbAnchorDates(collectDbClockAnchorDates(db));
+
       const addedAlinhamento = this.ensureAlinhamentoPart(db);
       if (addedAlinhamento) {
+        shouldPersistNow = true;
+      }
+
+      if (this.recordLastAppUseIfVehiclesExist(db)) {
         shouldPersistNow = true;
       }
 
@@ -624,10 +713,12 @@ export class SqlJsStore implements DataStore {
       newId = idRows[0]?.id || 1;
 
       for (const tp of DEFAULT_PARTS_TEMPLATE) {
+        const nextKm = tp[2] > 0 ? km + tp[2] : null;
+        const nextDate = tp[3] > 0 ? addToIsoDate(todayStr, tp[3], 0) : '';
         db.run(
-          `INSERT INTO parts (vehicle_id, name, category, interval_km, interval_months, last_change_km, last_change_date)
+          `INSERT INTO parts (vehicle_id, name, category, last_change_km, last_change_date, next_change_km, next_change_date)
            VALUES (?, ?, ?, ?, ?, ?, ?)`,
-          [newId, tp[0], tp[1], tp[2], tp[3], km, todayStr]
+          [newId, tp[0], tp[1], km, todayStr, nextKm, nextDate]
         );
       }
 
@@ -637,6 +728,7 @@ export class SqlJsStore implements DataStore {
       throw err;
     }
 
+    this.recordLastAppUseIfVehiclesExist(db);
     this.schedulePersist();
     return this.queryRows<Vehicle>(db, 'SELECT * FROM vehicles WHERE id = ? LIMIT 1', [newId])[0];
   }
@@ -650,7 +742,14 @@ export class SqlJsStore implements DataStore {
     avgConsumption?: number
   ): Promise<void> {
     const db = this.getDb();
+    let kmChanged = false;
     if (km !== undefined && tankCapacity !== undefined && avgConsumption !== undefined) {
+      const existing = this.queryRows<{ current_km: number }>(
+        db,
+        'SELECT current_km FROM vehicles WHERE id = ? LIMIT 1',
+        [vehicleId]
+      )[0];
+      kmChanged = existing !== undefined && existing.current_km !== km;
       db.run(
         `UPDATE vehicles
          SET name = ?, plate = ?, current_km = ?, tank_capacity = ?, fuel_level = MIN(fuel_level, ?), avg_consumption = ?
@@ -659,6 +758,9 @@ export class SqlJsStore implements DataStore {
       );
     } else {
       db.run('UPDATE vehicles SET name = ?, plate = ? WHERE id = ?', [name, plate, vehicleId]);
+    }
+    if (kmChanged) {
+      this.recordActivityTimestamp(db, 'lastKmAdjustedAt', true);
     }
     this.schedulePersist();
   }
@@ -689,11 +791,13 @@ export class SqlJsStore implements DataStore {
           nextFuelLevel,
           vehicleId,
         ]);
+        this.recordActivityTimestamp(db, 'lastKmAdjustedAt', true);
         this.schedulePersist();
         return;
       }
     }
     db.run('UPDATE vehicles SET current_km = ? WHERE id = ?', [newKm, vehicleId]);
+    this.recordActivityTimestamp(db, 'lastKmAdjustedAt', true);
     this.schedulePersist();
   }
 
@@ -724,6 +828,7 @@ export class SqlJsStore implements DataStore {
       Math.round((currentFuel - consumedLiters) * 10000) / 10000
     );
 
+    const safeActivityIso = clockSync.getValidTimestampIso();
     db.run('BEGIN TRANSACTION');
     try {
       db.run('UPDATE vehicles SET current_km = ?, fuel_level = ? WHERE id = ?', [
@@ -731,7 +836,14 @@ export class SqlJsStore implements DataStore {
         nextFuelLevel,
         vehicleId,
       ]);
-      db.run("INSERT OR REPLACE INTO settings (key, value) VALUES ('gpsLastKmAt', ?)", [updatedAtIso]);
+      if (safeActivityIso) {
+        db.run("INSERT OR REPLACE INTO settings (key, value) VALUES ('gpsLastKmAt', ?)", [
+          updatedAtIso || safeActivityIso,
+        ]);
+        db.run("INSERT OR REPLACE INTO settings (key, value) VALUES ('lastKmAdjustedAt', ?)", [
+          safeActivityIso,
+        ]);
+      }
       db.run("INSERT OR REPLACE INTO settings (key, value) VALUES ('gpsLastKmVehicleId', ?)", [
         String(vehicleId),
       ]);
@@ -747,6 +859,7 @@ export class SqlJsStore implements DataStore {
   public async updateFuelLevel(vehicleId: number, fuelLevel: number): Promise<void> {
     const db = this.getDb();
     db.run('UPDATE vehicles SET fuel_level = ? WHERE id = ?', [fuelLevel, vehicleId]);
+    this.recordActivityTimestamp(db, 'lastFuelAt', true);
     this.schedulePersist();
   }
 
@@ -756,7 +869,28 @@ export class SqlJsStore implements DataStore {
       'UPDATE vehicles SET fuel_level = MIN(tank_capacity, fuel_level + ?) WHERE id = ?',
       [addedLitros, vehicleId]
     );
+    this.recordActivityTimestamp(db, 'lastFuelAt', true);
     this.schedulePersist();
+  }
+
+  public async getDbClockAnchorDates(): Promise<string[]> {
+    if (!this.dbInstance) return [];
+    return collectDbClockAnchorDates(this.dbInstance);
+  }
+
+  public async syncClockAndRepairIfNeeded(): Promise<{ repaired: boolean }> {
+    if (!this.dbInstance) return { repaired: false };
+    const db = this.dbInstance;
+    const repaired = await this.runRepairOnDb(db);
+    clockSync.setDbAnchorDates(collectDbClockAnchorDates(db));
+    const touchedAppUse = this.recordLastAppUseIfVehiclesExist(db);
+    if (repaired || touchedAppUse) {
+      this.schedulePersist();
+      if (repaired) {
+        await this.flushPersist();
+      }
+    }
+    return { repaired };
   }
 
   public async updateAvgConsumption(vehicleId: number, avgConsumption: number): Promise<void> {
@@ -767,72 +901,67 @@ export class SqlJsStore implements DataStore {
 
   public async getParts(vehicleId: number): Promise<Part[]> {
     if (!this.dbInstance) return [];
-    const rows = this.queryRows<Partial<Part> & Pick<Part, 'id' | 'vehicle_id' | 'name' | 'category' | 'interval_km' | 'interval_months' | 'last_change_km' | 'last_change_date'>>(
+    const rows = this.queryRows<{
+      id: number;
+      vehicle_id: number;
+      name: string;
+      category: CategoryType;
+      last_change_km: number;
+      last_change_date: string;
+      next_change_km: number | null;
+      next_change_date: string;
+    }>(
       this.dbInstance,
-      'SELECT * FROM parts WHERE vehicle_id = ? ORDER BY id ASC',
+      'SELECT id, vehicle_id, name, category, last_change_km, last_change_date, next_change_km, next_change_date FROM parts WHERE vehicle_id = ? ORDER BY id ASC',
       [vehicleId]
     );
     return rows.map((r) => ({
-      ...r,
-      interval_days: typeof r.interval_days === 'number' ? r.interval_days : 0,
-      due_date: typeof r.due_date === 'string' ? r.due_date : '',
+      id: r.id,
+      vehicle_id: r.vehicle_id,
+      name: r.name,
+      category: r.category,
+      last_change_km: Number(r.last_change_km) || 0,
+      last_change_date: typeof r.last_change_date === 'string' ? r.last_change_date : '',
+      next_change_km:
+        typeof r.next_change_km === 'number' && Number.isFinite(r.next_change_km) && r.next_change_km > 0
+          ? Math.round(r.next_change_km)
+          : null,
+      next_change_date: typeof r.next_change_date === 'string' ? r.next_change_date : '',
     }));
   }
 
-  private computeNextDueDateOnRenew(part: Part, currentDate: string): string {
-    if (!part.due_date || !/^\d{4}-\d{2}-\d{2}$/.test(part.due_date)) {
-      return '';
-    }
-    const baseParts = currentDate.split('-').map((n) => parseInt(n, 10));
-    if (baseParts.length !== 3 || baseParts.some((n) => isNaN(n))) {
-      return '';
-    }
-    const base = new Date(baseParts[0], baseParts[1] - 1, baseParts[2]);
-    const months = Math.max(0, part.interval_months || 0);
-    const days = Math.max(0, part.interval_days || 0);
-
-    if (months > 0 || days > 0) {
-      const next = new Date(base.getFullYear(), base.getMonth() + months, base.getDate() + days);
-      return `${next.getFullYear()}-${String(next.getMonth() + 1).padStart(2, '0')}-${String(next.getDate()).padStart(2, '0')}`;
-    }
-
-    // Peça com data fixa sem intervalo configurado: avança pelo mesmo intervalo anterior em dias
-    const prevStart = part.last_change_date?.split('-').map((n) => parseInt(n, 10));
-    const prevDue = part.due_date.split('-').map((n) => parseInt(n, 10));
-    if (
-      prevStart?.length === 3 &&
-      prevDue?.length === 3 &&
-      !prevStart.some((n) => isNaN(n)) &&
-      !prevDue.some((n) => isNaN(n))
-    ) {
-      const d1 = new Date(prevStart[0], prevStart[1] - 1, prevStart[2]);
-      const d2 = new Date(prevDue[0], prevDue[1] - 1, prevDue[2]);
-      const spanDays = Math.round((d2.getTime() - d1.getTime()) / (1000 * 60 * 60 * 24));
-      if (spanDays > 0) {
-        const next = new Date(base.getFullYear(), base.getMonth(), base.getDate() + spanDays);
-        return `${next.getFullYear()}-${String(next.getMonth() + 1).padStart(2, '0')}-${String(next.getDate()).padStart(2, '0')}`;
-      }
-    }
-    return '';
-  }
-
-  public async renewPart(partId: number, currentKm: number, currentDate: string): Promise<void> {
+  public async renewPart(
+    partId: number,
+    changeKm: number,
+    changeDate: string,
+    nextChangeKm: number | null,
+    nextChangeDate: string
+  ): Promise<void> {
     const db = this.getDb();
-    const part = this.queryRows<Part>(db, 'SELECT * FROM parts WHERE id = ? LIMIT 1', [partId])[0];
+    const part = this.queryRows<Part>(
+      db,
+      'SELECT id, vehicle_id, name FROM parts WHERE id = ? LIMIT 1',
+      [partId]
+    )[0];
     if (!part) return;
-    const nextDueDate = this.computeNextDueDateOnRenew(part, currentDate);
+
+    const cleanNextKm =
+      typeof nextChangeKm === 'number' && Number.isFinite(nextChangeKm) && nextChangeKm > 0
+        ? Math.round(nextChangeKm)
+        : null;
+    const cleanNextDate = typeof nextChangeDate === 'string' ? nextChangeDate.trim() : '';
 
     db.run('BEGIN TRANSACTION');
     try {
-      db.run('UPDATE parts SET last_change_km = ?, last_change_date = ?, due_date = ? WHERE id = ?', [
-        currentKm,
-        currentDate,
-        nextDueDate,
-        partId,
-      ]);
+      db.run(
+        `UPDATE parts
+         SET last_change_km = ?, last_change_date = ?, next_change_km = ?, next_change_date = ?
+         WHERE id = ?`,
+        [Math.max(0, Math.round(changeKm)), changeDate, cleanNextKm, cleanNextDate, partId]
+      );
       db.run(
         'INSERT INTO maintenance_history (vehicle_id, part_name, change_km, change_date) VALUES (?, ?, ?, ?)',
-        [part.vehicle_id, part.name, currentKm, currentDate]
+        [part.vehicle_id, part.name, Math.max(0, Math.round(changeKm)), changeDate]
       );
       db.run('COMMIT');
     } catch (err) {
@@ -847,27 +976,27 @@ export class SqlJsStore implements DataStore {
     partId: number,
     name: string,
     category: CategoryType,
-    interval_km: number,
-    interval_months: number,
     last_change_km: number,
     last_change_date: string,
-    interval_days = 0,
-    due_date = ''
+    next_change_km: number | null,
+    next_change_date: string
   ): Promise<void> {
     const db = this.getDb();
+    const cleanNextKm =
+      typeof next_change_km === 'number' && Number.isFinite(next_change_km) && next_change_km > 0
+        ? Math.round(next_change_km)
+        : null;
     db.run(
       `UPDATE parts
-       SET name = ?, category = ?, interval_km = ?, interval_months = ?, interval_days = ?, last_change_km = ?, last_change_date = ?, due_date = ?
+       SET name = ?, category = ?, last_change_km = ?, last_change_date = ?, next_change_km = ?, next_change_date = ?
        WHERE id = ?`,
       [
         name,
         category,
-        interval_km,
-        interval_months,
-        Math.max(0, interval_days || 0),
-        last_change_km,
+        Math.max(0, Math.round(last_change_km)),
         last_change_date,
-        due_date || '',
+        cleanNextKm,
+        (next_change_date || '').trim(),
         partId,
       ]
     );
@@ -878,27 +1007,27 @@ export class SqlJsStore implements DataStore {
     vehicleId: number,
     name: string,
     category: CategoryType,
-    interval_km: number,
-    interval_months: number,
     last_change_km: number,
     last_change_date: string,
-    interval_days = 0,
-    due_date = ''
+    next_change_km: number | null,
+    next_change_date: string
   ): Promise<void> {
     const db = this.getDb();
+    const cleanNextKm =
+      typeof next_change_km === 'number' && Number.isFinite(next_change_km) && next_change_km > 0
+        ? Math.round(next_change_km)
+        : null;
     db.run(
-      `INSERT INTO parts (vehicle_id, name, category, interval_km, interval_months, interval_days, last_change_km, last_change_date, due_date)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO parts (vehicle_id, name, category, last_change_km, last_change_date, next_change_km, next_change_date, interval_km, interval_months, interval_days, due_date)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, 0, '')`,
       [
         vehicleId,
         name,
         category,
-        interval_km,
-        interval_months,
-        Math.max(0, interval_days || 0),
-        last_change_km,
+        Math.max(0, Math.round(last_change_km)),
         last_change_date,
-        due_date || '',
+        cleanNextKm,
+        (next_change_date || '').trim(),
       ]
     );
     this.schedulePersist();
@@ -937,7 +1066,28 @@ export class SqlJsStore implements DataStore {
   public async updateSetting(key: AppSettingKey, val: string): Promise<void> {
     const db = this.getDb();
     db.run('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', [key, val]);
-    this.schedulePersist();
+    if (
+      key === 'panelStyle' ||
+      key === 'stealthAccent' ||
+      key === 'autoStealthNight' ||
+      key === 'autoStealthStartHour' ||
+      key === 'autoStealthEndHour' ||
+      key === 'theme' ||
+      key === 'bgStyle'
+    ) {
+      const updated = await this.getSettings();
+      syncPanelStyleBootCache({
+        panelStyle: updated.panelStyle,
+        stealthAccent: updated.stealthAccent,
+        autoStealthNight: updated.autoStealthNight,
+        autoStealthStartHour: updated.autoStealthStartHour,
+        autoStealthEndHour: updated.autoStealthEndHour,
+        theme: updated.theme,
+        bgStyle: updated.bgStyle,
+      });
+    }
+    this.dirty = true;
+    await this.flushPersist();
   }
 
   public async createTrip(veiculoId: number, inicio: string, origem: TripOrigin): Promise<number> {
@@ -1033,9 +1183,9 @@ export class SqlJsStore implements DataStore {
 
       for (const p of sample.parts) {
         db.run(
-          `INSERT INTO parts (vehicle_id, name, category, interval_km, interval_months, last_change_km, last_change_date)
+          `INSERT INTO parts (vehicle_id, name, category, last_change_km, last_change_date, next_change_km, next_change_date)
            VALUES (1, ?, ?, ?, ?, ?, ?)`,
-          [p[0], p[1], p[2], p[3], p[4], p[5]]
+          [p.name, p.category, p.last_change_km, p.last_change_date, p.next_change_km, p.next_change_date]
         );
       }
 
@@ -1048,6 +1198,28 @@ export class SqlJsStore implements DataStore {
 
       db.run('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', ['theme', settings.theme]);
       db.run('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', ['bgStyle', settings.bgStyle]);
+      db.run('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', ['panelStyle', settings.panelStyle]);
+      db.run('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', ['stealthAccent', settings.stealthAccent]);
+      db.run('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', [
+        'autoStealthNight',
+        settings.autoStealthNight ? '1' : '0',
+      ]);
+      db.run('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', [
+        'autoStealthStartHour',
+        String(settings.autoStealthStartHour),
+      ]);
+      db.run('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', [
+        'autoStealthEndHour',
+        String(settings.autoStealthEndHour),
+      ]);
+      db.run('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', [
+        'alertWarningKm',
+        String(settings.alertWarningKm),
+      ]);
+      db.run('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', [
+        'alertWarningDays',
+        String(settings.alertWarningDays),
+      ]);
       if (settings.githubRepo) {
         db.run('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', [
           'githubRepo',
@@ -1077,10 +1249,17 @@ export class SqlJsStore implements DataStore {
       db.run('DELETE FROM settings');
       db.run("INSERT INTO settings (key, value) VALUES ('theme', 'navy')");
       db.run("INSERT INTO settings (key, value) VALUES ('bgStyle', 'gradient')");
+      db.run("INSERT INTO settings (key, value) VALUES ('panelStyle', 'default')");
+      db.run("INSERT INTO settings (key, value) VALUES ('stealthAccent', 'phosphor')");
+      db.run("INSERT INTO settings (key, value) VALUES ('autoStealthNight', '0')");
+      db.run("INSERT INTO settings (key, value) VALUES ('autoStealthStartHour', '18')");
+      db.run("INSERT INTO settings (key, value) VALUES ('autoStealthEndHour', '6')");
       db.run("INSERT INTO settings (key, value) VALUES ('gpsEnabled', '0')");
       db.run("INSERT INTO settings (key, value) VALUES ('gpsCalibrationFactor', '1.0')");
       db.run("INSERT INTO settings (key, value) VALUES ('autoUpdateEnabled', '1')");
       db.run("INSERT INTO settings (key, value) VALUES ('lastUpdateCheckAt', '')");
+      db.run("INSERT INTO settings (key, value) VALUES ('alertWarningKm', '500')");
+      db.run("INSERT INTO settings (key, value) VALUES ('alertWarningDays', '30')");
       db.run("INSERT OR REPLACE INTO settings (key, value) VALUES ('schema_version', ?)", [
         String(LATEST_SCHEMA_VERSION),
       ]);
@@ -1089,6 +1268,15 @@ export class SqlJsStore implements DataStore {
       db.run('ROLLBACK');
       throw err;
     }
+    syncPanelStyleBootCache({
+      panelStyle: 'default',
+      stealthAccent: 'phosphor',
+      autoStealthNight: false,
+      autoStealthStartHour: 18,
+      autoStealthEndHour: 6,
+      theme: 'navy',
+      bgStyle: 'gradient',
+    });
     this.schedulePersist();
   }
 
@@ -1339,7 +1527,10 @@ export class SqlJsStore implements DataStore {
           new Error('Falha ao migrar o arquivo .sqlite importado; backup anterior restaurado.')
         );
       }
+      await this.runRepairOnDb(testDb);
+      clockSync.setDbAnchorDates(collectDbClockAnchorDates(testDb));
       this.ensureAlinhamentoPart(testDb);
+      this.recordLastAppUseIfVehiclesExist(testDb);
 
       if (this.dbInstance) {
         this.dbInstance.close();
@@ -1353,6 +1544,16 @@ export class SqlJsStore implements DataStore {
           this.status.lastError || 'Falha ao gravar o banco restaurado no IndexedDB.'
         );
       }
+      const restoredSettings = await this.getSettings();
+      syncPanelStyleBootCache({
+        panelStyle: restoredSettings.panelStyle,
+        stealthAccent: restoredSettings.stealthAccent,
+        autoStealthNight: restoredSettings.autoStealthNight,
+        autoStealthStartHour: restoredSettings.autoStealthStartHour,
+        autoStealthEndHour: restoredSettings.autoStealthEndHour,
+        theme: restoredSettings.theme,
+        bgStyle: restoredSettings.bgStyle,
+      });
       return true;
     } catch (err) {
       if (testDb) {

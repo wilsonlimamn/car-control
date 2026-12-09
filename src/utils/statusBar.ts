@@ -1,4 +1,4 @@
-import { BgStyleType, ThemeType } from '../types';
+import { BgStyleType, PanelStyleType, StealthAccentType, ThemeType } from '../types';
 import { isNativeCapacitorPlatform } from '../db/sqlite';
 
 interface StatusBarSpec {
@@ -6,7 +6,28 @@ interface StatusBarSpec {
   isLightBackground: boolean;
 }
 
-export function getStatusBarSpec(bgStyle: BgStyleType, _theme?: ThemeType): StatusBarSpec {
+export function getStatusBarSpec(
+  bgStyle: BgStyleType,
+  _theme?: ThemeType,
+  panelStyle: PanelStyleType = 'default',
+  stealthAccent: StealthAccentType = 'phosphor'
+): StatusBarSpec {
+  if (panelStyle === 'rally') {
+    return { color: '#0c0d10', isLightBackground: false };
+  }
+  if (panelStyle === 'scandi') {
+    return { color: '#141a24', isLightBackground: false };
+  }
+  if (panelStyle === 'stealth') {
+    if (stealthAccent === 'amber') {
+      return { color: '#070604', isLightBackground: false };
+    }
+    if (stealthAccent === 'crimson') {
+      return { color: '#080404', isLightBackground: false };
+    }
+    return { color: '#030806', isLightBackground: false };
+  }
+
   switch (bgStyle) {
     case 'white':
       return { color: '#e8edf4', isLightBackground: true };
@@ -20,8 +41,13 @@ export function getStatusBarSpec(bgStyle: BgStyleType, _theme?: ThemeType): Stat
   }
 }
 
-export async function syncStatusBarTheme(theme: ThemeType, bgStyle: BgStyleType): Promise<void> {
-  const spec = getStatusBarSpec(bgStyle, theme);
+export async function syncStatusBarTheme(
+  theme: ThemeType,
+  bgStyle: BgStyleType,
+  panelStyle: PanelStyleType = 'default',
+  stealthAccent: StealthAccentType = 'phosphor'
+): Promise<void> {
+  const spec = getStatusBarSpec(bgStyle, theme, panelStyle, stealthAccent);
 
   if (typeof document !== 'undefined') {
     const metaTheme = document.querySelector('meta[name="theme-color"]');

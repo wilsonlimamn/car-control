@@ -25,6 +25,8 @@ import {
 import { base64ToUint8 } from '../db/schema';
 import type { BackupValidationSummary } from '../db/types';
 import { formatNumber } from '../utils/calculations';
+import { TouchScrollContainer } from './TouchScrollContainer';
+import { useModalFocusAndScrollLock } from '../hooks/useModalFocusAndScrollLock';
 
 interface OnboardingViewProps {
   onCreateVehicle: (
@@ -67,6 +69,11 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
     summary: BackupValidationSummary;
   } | null>(null);
   const [applyingRestore, setApplyingRestore] = useState(false);
+
+  const restoreDialogRef = useRef<HTMLDivElement | null>(null);
+  const pendingRestoreDialogRef = useRef<HTMLDivElement | null>(null);
+  useModalFocusAndScrollLock(restoreModalOpen, restoreDialogRef);
+  useModalFocusAndScrollLock(Boolean(pendingRestore), pendingRestoreDialogRef);
 
   const loadBackupsList = async (requestPerm = false) => {
     setLoadingBackups(true);
@@ -233,10 +240,14 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
   };
 
   return (
-    <div className="cockpit-screen-min-h w-full flex items-center justify-center p-3 sm:p-5 overflow-y-auto">
+    <TouchScrollContainer
+      className="cockpit-screen-min-h max-h-screen w-full"
+      contentClassName="min-h-full flex items-center justify-center p-3 sm:p-5"
+      ariaLabel="Cadastro inicial de veículo"
+    >
       <form
         onSubmit={handleSubmit}
-        className="cockpit-card w-full max-w-4xl rounded-3xl p-5 sm:p-7 flex flex-col space-y-5"
+        className="cockpit-card w-full max-w-4xl p-5 sm:p-7 flex flex-col space-y-5"
       >
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between cockpit-wrap-3 pb-3 border-b cockpit-divider min-w-0">
@@ -256,7 +267,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
         </div>
 
         {errorMsg && (
-          <div className="cockpit-alert-exp rounded-2xl p-3.5 flex items-center space-x-2.5 text-base font-bold">
+          <div className="cockpit-alert-exp cockpit-alert-strip-box p-3.5 flex items-center space-x-2.5 text-base font-bold">
             <AlertCircle size={22} className="shrink-0" />
             <span>{errorMsg}</span>
           </div>
@@ -273,7 +284,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="Ex: Onix 1.0, Corolla 2.0, Gol..."
-              className="cockpit-input w-full h-14 px-4 rounded-2xl focus:border-[var(--accent)] focus:outline-none text-lg font-bold"
+              className="cockpit-input w-full h-14 px-4 focus:border-[var(--accent)] focus:outline-none text-lg font-bold"
               required
             />
           </div>
@@ -287,7 +298,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
               value={plate}
               onChange={(e) => setPlate(e.target.value)}
               placeholder="ABC-1D23"
-              className="cockpit-input w-full h-14 px-4 rounded-2xl focus:border-[var(--accent)] focus:outline-none text-lg font-mono-numbers font-bold uppercase"
+              className="cockpit-input w-full h-14 px-4 focus:border-[var(--accent)] focus:outline-none text-lg font-mono-numbers font-bold uppercase"
             />
           </div>
 
@@ -300,7 +311,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
               inputMode="numeric"
               value={km}
               onChange={(e) => setKm(e.target.value)}
-              className="cockpit-input w-full h-14 px-4 rounded-2xl focus:border-[var(--accent)] focus:outline-none text-lg font-mono-numbers font-bold"
+              className="cockpit-input w-full h-14 px-4 focus:border-[var(--accent)] focus:outline-none text-lg font-mono-numbers font-bold"
             />
           </div>
 
@@ -316,7 +327,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
               max="500"
               value={tank}
               onChange={(e) => setTank(e.target.value)}
-              className="cockpit-input w-full h-14 px-4 rounded-2xl focus:border-[var(--accent)] focus:outline-none text-lg font-mono-numbers font-bold"
+              className="cockpit-input w-full h-14 px-4 focus:border-[var(--accent)] focus:outline-none text-lg font-mono-numbers font-bold"
             />
           </div>
 
@@ -332,7 +343,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
               max="60"
               value={consumption}
               onChange={(e) => setConsumption(e.target.value)}
-              className="cockpit-input w-full h-14 px-4 rounded-2xl focus:border-[var(--accent)] focus:outline-none text-lg font-mono-numbers font-bold"
+              className="cockpit-input w-full h-14 px-4 focus:border-[var(--accent)] focus:outline-none text-lg font-mono-numbers font-bold"
             />
           </div>
         </div>
@@ -341,7 +352,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center space-y-3 sm:space-y-0 sm:space-x-3 pt-2">
           <button
             type="submit"
-            className="flex-1 min-h-[64px] px-6 rounded-2xl bg-[var(--accent)] hover:brightness-110 active:scale-95 text-[var(--accent-fg)] font-black text-lg flex items-center justify-center space-x-2.5 shadow-lg transition-all"
+            className="cockpit-btn-primary flex-1 min-h-[64px] px-6 hover:brightness-110 active:scale-95 font-black text-lg flex items-center justify-center space-x-2.5 transition-all"
           >
             <Check size={24} strokeWidth={3} />
             <span>Cadastrar e Abrir Painel</span>
@@ -350,7 +361,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
           <button
             type="button"
             onClick={onUseSampleData}
-            className="cockpit-btn-secondary min-h-[64px] px-5 rounded-2xl font-black text-base flex items-center justify-center space-x-2 active:scale-95 transition-all"
+            className="cockpit-btn-secondary min-h-[64px] px-5 font-black text-base flex items-center justify-center space-x-2 active:scale-95 transition-all"
           >
             <Sparkles size={20} className="text-[var(--accent-text)]" />
             <span>Usar Carro de Exemplo</span>
@@ -359,7 +370,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
           <button
             type="button"
             onClick={openRestorePanel}
-            className="cockpit-btn-secondary min-h-[64px] px-5 rounded-2xl font-black text-base flex items-center justify-center space-x-2 active:scale-95 transition-all"
+            className="cockpit-btn-secondary min-h-[64px] px-5 font-black text-base flex items-center justify-center space-x-2 active:scale-95 transition-all"
           >
             <Upload size={20} />
             <span>Restaurar Backup</span>
@@ -370,12 +381,14 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
       {/* Modal de Restauração sem Seletor de Arquivos */}
       {restoreModalOpen && (
         <div
+          ref={restoreDialogRef}
           role="dialog"
           aria-modal="true"
-          className="fixed top-0 right-0 bottom-0 left-0 z-50 bg-black/80 flex items-center justify-center p-3 sm:p-5 overflow-y-auto"
+          tabIndex={-1}
+          className="fixed top-0 right-0 bottom-0 left-0 z-50 bg-black/80 flex items-center justify-center p-3 sm:p-5"
         >
-          <div className="cockpit-card w-full max-w-3xl rounded-3xl p-5 sm:p-7 flex flex-col space-y-4 my-auto max-h-[92vh] overflow-y-auto">
-            <div className="flex items-start justify-between space-x-3 pb-3 border-b cockpit-divider">
+          <div className="cockpit-card cockpit-modal-frame w-full max-w-3xl p-4 sm:p-6 flex flex-col my-auto min-w-0">
+            <div className="flex items-start justify-between space-x-3 pb-3 border-b cockpit-divider shrink-0">
               <div className="min-w-0">
                 <h2 className="text-xl sm:text-2xl font-black cockpit-text-primary uppercase">
                   Restaurar Backup
@@ -389,22 +402,28 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
               <button
                 type="button"
                 onClick={() => setRestoreModalOpen(false)}
-                className="cockpit-btn-secondary min-h-[48px] min-w-[48px] rounded-xl flex items-center justify-center shrink-0"
+                className="cockpit-btn-secondary min-h-[56px] min-w-[56px] flex items-center justify-center shrink-0"
                 aria-label="Fechar restauração"
               >
-                <X size={22} />
+                <X size={24} />
               </button>
             </div>
 
+            <TouchScrollContainer
+              className="flex-1 min-h-0 mt-3"
+              contentClassName="flex flex-col space-y-4 pr-1 pb-2"
+              ariaLabel="Backups para restauração"
+            >
+
             {folderStatus?.available && folderStatus.needsPermission && (
-              <div className="cockpit-alert-warn p-4 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between space-y-2.5 sm:space-y-0 sm:space-x-3">
+              <div className="cockpit-alert-warn cockpit-alert-strip-box p-4 flex flex-col sm:flex-row sm:items-center justify-between space-y-2.5 sm:space-y-0 sm:space-x-3">
                 <span className="text-[14px] font-bold">
                   {folderStatus.permissionExplanation}
                 </span>
                 <button
                   type="button"
                   onClick={() => void handleRequestPermission()}
-                  className="min-h-[48px] px-4 rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] font-black text-[14px] shrink-0"
+                  className="cockpit-btn-primary min-h-[48px] px-4 font-black text-[14px] shrink-0"
                 >
                   Liberar permissão
                 </button>
@@ -413,7 +432,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
 
             {restorePanelMsg && (
               <div
-                className={`p-3.5 rounded-2xl flex items-center space-x-2.5 text-[14px] sm:text-base font-bold ${
+                className={`cockpit-alert-strip-box p-3.5 flex items-center space-x-2.5 text-[14px] sm:text-base font-bold ${
                   restorePanelMsg.isError ? 'cockpit-alert-exp' : 'cockpit-alert-ok'
                 }`}
               >
@@ -427,7 +446,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
                 type="button"
                 disabled={loadingBackups}
                 onClick={() => void loadBackupsList(true)}
-                className="cockpit-btn-secondary min-h-[52px] px-4 rounded-2xl font-black text-[15px] flex items-center space-x-2 disabled:opacity-60"
+                className="cockpit-btn-secondary min-h-[52px] px-4 font-black text-[15px] flex items-center space-x-2 disabled:opacity-60"
               >
                 <FolderOpen size={18} className="text-cyan-400 shrink-0" />
                 <span>{loadingBackups ? 'Lendo pasta…' : 'Ler pasta'}</span>
@@ -436,7 +455,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
               <button
                 type="button"
                 onClick={() => setShowTextCodeBox((v) => !v)}
-                className="cockpit-btn-secondary min-h-[52px] px-4 rounded-2xl font-black text-[15px] flex items-center space-x-2"
+                className="cockpit-btn-secondary min-h-[52px] px-4 font-black text-[15px] flex items-center space-x-2"
               >
                 <FileText size={18} className="text-amber-400 shrink-0" />
                 <span>{showTextCodeBox ? 'Ocultar código de backup' : 'Colar código de backup'}</span>
@@ -445,7 +464,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="cockpit-btn-secondary min-h-[52px] px-4 rounded-2xl font-black text-[15px] flex items-center space-x-2"
+                className="cockpit-btn-secondary min-h-[52px] px-4 font-black text-[15px] flex items-center space-x-2"
               >
                 <Upload size={18} className="shrink-0" />
                 <span>Escolher arquivo</span>
@@ -464,20 +483,20 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
             </p>
 
             {showTextCodeBox && (
-              <div className="cockpit-subcard p-4 rounded-2xl flex flex-col space-y-3 border border-[var(--accent-border)]">
+              <div className="cockpit-subcard p-4 flex flex-col space-y-3 border border-[var(--accent-border)]">
                 <textarea
                   value={pastedCode}
                   onChange={(e) => setPastedCode(e.target.value)}
                   rows={4}
                   placeholder="Cole aqui o código gerado por Copiar código de backup..."
-                  className="cockpit-input w-full p-3 rounded-xl text-[14px] font-mono break-all focus:border-[var(--accent)] focus:outline-none"
+                  className="cockpit-input w-full p-3 text-[14px] font-mono break-all focus:border-[var(--accent)] focus:outline-none"
                 />
                 <div>
                   <button
                     type="button"
                     disabled={validating || applyingRestore}
                     onClick={() => void handleRestorePastedCode()}
-                    className="min-h-[56px] px-6 rounded-2xl bg-[var(--accent)] text-[var(--accent-fg)] font-black text-base disabled:opacity-60"
+                    className="cockpit-btn-primary min-h-[56px] px-6 font-black text-base disabled:opacity-60"
                   >
                     {validating ? 'Validando…' : 'Validar e restaurar'}
                   </button>
@@ -487,7 +506,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
 
             <div className="flex flex-col space-y-2.5">
               {backups.length === 0 ? (
-                <div className="cockpit-subcard p-4 rounded-2xl text-[14px] cockpit-text-secondary font-bold">
+                <div className="cockpit-subcard p-4 text-[14px] cockpit-text-secondary font-bold">
                   {loadingBackups
                     ? 'Procurando backups…'
                     : 'Nenhum backup encontrado automaticamente. Você pode tocar em "Ler pasta", colar o código de backup ou escolher um arquivo.'}
@@ -496,7 +515,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
                 backups.map((entry) => (
                   <div
                     key={entry.id}
-                    className="cockpit-subcard p-3.5 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between space-y-2.5 sm:space-y-0 sm:space-x-3"
+                    className="cockpit-subcard p-3.5 flex flex-col sm:flex-row sm:items-center justify-between space-y-2.5 sm:space-y-0 sm:space-x-3"
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center cockpit-wrap-2">
@@ -519,7 +538,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
                       type="button"
                       disabled={validating || applyingRestore}
                       onClick={() => void handleRestoreFromEntry(entry)}
-                      className="min-h-[56px] px-6 rounded-2xl bg-[var(--accent)] text-[var(--accent-fg)] font-black text-base shrink-0 disabled:opacity-50"
+                      className="cockpit-btn-primary min-h-[56px] px-6 font-black text-base shrink-0 disabled:opacity-50"
                     >
                       {validating ? 'Validando…' : 'Restaurar'}
                     </button>
@@ -527,6 +546,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
                 ))
               )}
             </div>
+            </TouchScrollContainer>
           </div>
         </div>
       )}
@@ -534,13 +554,15 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
       {/* Confirmação Segura de Restauração */}
       {pendingRestore && (
         <div
+          ref={pendingRestoreDialogRef}
           role="alertdialog"
           aria-modal="true"
-          className="fixed top-0 right-0 bottom-0 left-0 z-50 bg-black/85 flex items-center justify-center p-4"
+          tabIndex={-1}
+          className="fixed top-0 right-0 bottom-0 left-0 z-[60] bg-black/85 flex items-center justify-center p-4"
         >
-          <div className="cockpit-card w-full max-w-lg rounded-3xl p-6 flex flex-col space-y-5 border-2 border-[var(--accent)]">
+          <div className="cockpit-card w-full max-w-lg p-6 flex flex-col space-y-5 border-2 border-[var(--accent)]">
             <div className="flex items-start space-x-3">
-              <div className="cockpit-subcard w-12 h-12 rounded-2xl flex items-center justify-center text-[var(--accent-text)] shrink-0">
+              <div className="cockpit-subcard w-12 h-12 flex items-center justify-center text-[var(--accent-text)] shrink-0">
                 <ShieldCheck size={26} />
               </div>
               <div className="min-w-0">
@@ -553,7 +575,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
               </div>
             </div>
 
-            <div className="cockpit-display p-4 rounded-2xl text-base sm:text-lg font-black cockpit-text-primary">
+            <div className="cockpit-display p-4 text-base sm:text-lg font-black cockpit-text-primary">
               {pendingRestore.summary.summaryText}
             </div>
 
@@ -562,7 +584,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
                 type="button"
                 disabled={applyingRestore}
                 onClick={() => setPendingRestore(null)}
-                className="cockpit-btn-secondary min-h-[56px] px-6 rounded-2xl font-black text-base"
+                className="cockpit-btn-secondary min-h-[56px] px-6 font-black text-base"
               >
                 Cancelar
               </button>
@@ -570,7 +592,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
                 type="button"
                 disabled={applyingRestore}
                 onClick={() => void handleConfirmRestore()}
-                className="min-h-[56px] px-6 rounded-2xl bg-[var(--accent)] text-[var(--accent-fg)] font-black text-base disabled:opacity-50"
+                className="cockpit-btn-primary min-h-[56px] px-6 font-black text-base disabled:opacity-50"
               >
                 {applyingRestore ? 'Restaurando…' : 'Restaurar'}
               </button>
@@ -578,6 +600,6 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
           </div>
         </div>
       )}
-    </div>
+    </TouchScrollContainer>
   );
 };

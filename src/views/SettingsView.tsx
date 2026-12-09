@@ -22,10 +22,16 @@ import {
   Activity,
   Clock,
   FolderOpen,
+  AlertTriangle,
+  RotateCcw,
+  Layers,
+  Moon,
+  Minus,
+  Plus,
 } from 'lucide-react';
 import type { GpsTestResult } from '../gps/gpsTracker';
 import type { GpsUiSnapshot } from '../gps/types';
-import { BgStyleType, ThemeType, TripRecord, Vehicle } from '../types';
+import { BgStyleType, PanelStyleType, StealthAccentType, ThemeType, TripRecord, Vehicle } from '../types';
 import {
   deletePreMigrationBackupEntry,
   exportCsvReport,
@@ -57,7 +63,13 @@ import {
   type BackupFolderStatus,
 } from '../db/backupManager';
 import type { BackupValidationSummary, PersistenceStatus } from '../db/types';
-import { formatDecimal, formatNumber, formatShortDate } from '../utils/calculations';
+import {
+  DEFAULT_ALERT_WARNING_DAYS,
+  DEFAULT_ALERT_WARNING_KM,
+  formatDecimal,
+  formatNumber,
+  formatShortDate,
+} from '../utils/calculations';
 import { copyTextWithFallback, getDiagnosticText } from '../utils/diagnostics';
 import {
   getLowPerfAutoCache,
@@ -68,9 +80,13 @@ import {
   setLowPerfPreference,
 } from '../utils/diagnostics';
 import { usePWAInstall } from '../hooks/usePWAInstall';
+import { useModalFocusAndScrollLock } from '../hooks/useModalFocusAndScrollLock';
 import { clockSync, type ClockSnapshot } from '../utils/clockSync';
 import { appUpdater, APP_VERSION, type AppUpdateState } from '../utils/appUpdater';
 import { ExpandableText } from '../components/ExpandableText';
+import { TouchScrollContainer } from '../components/TouchScrollContainer';
+import { NumericModal } from '../components/NumericModal';
+import { PanelStylePreview } from '../components/cockpit/PanelStylePreview';
 
 function formatLastUpdateCheck(iso: string | null): string {
   if (!iso) return 'Ainda não verificada';
@@ -132,6 +148,12 @@ function getStorageBackendLabel(status: PersistenceStatus): string {
 interface SettingsViewProps {
   currentTheme: ThemeType;
   currentBgStyle: BgStyleType;
+  currentPanelStyle?: PanelStyleType;
+  effectivePanelStyle?: PanelStyleType;
+  currentStealthAccent?: StealthAccentType;
+  autoStealthNight?: boolean;
+  autoStealthStartHour?: number;
+  autoStealthEndHour?: number;
   activeVehicle: Vehicle;
   gpsSnapshot?: GpsUiSnapshot | null;
   clockSnapshot?: ClockSnapshot;
@@ -139,12 +161,22 @@ interface SettingsViewProps {
   onEnsureGpsTracker?: () => Promise<typeof import('../gps/gpsTracker').gpsTracker | null>;
   onThemeChange: (theme: ThemeType) => void;
   onBgStyleChange: (bg: BgStyleType) => void;
+  onPanelStyleChange?: (style: PanelStyleType) => void;
+  onStealthAccentChange?: (accent: StealthAccentType) => void;
+  onAutoStealthNightChange?: (enabled: boolean) => void;
+  onAutoStealthHoursChange?: (startHour: number, endHour: number) => void;
   onReloadData: () => void;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   currentTheme,
   currentBgStyle,
+  currentPanelStyle = 'default',
+  effectivePanelStyle = currentPanelStyle,
+  currentStealthAccent = 'phosphor',
+  autoStealthNight = false,
+  autoStealthStartHour = 18,
+  autoStealthEndHour = 6,
   activeVehicle,
   gpsSnapshot,
   clockSnapshot,
@@ -152,6 +184,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onEnsureGpsTracker,
   onThemeChange,
   onBgStyleChange,
+  onPanelStyleChange,
+  onStealthAccentChange,
+  onAutoStealthNightChange,
+  onAutoStealthHoursChange,
   onReloadData,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -215,6 +251,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [gpsKmInput, setGpsKmInput] = useState<string>('');
   const [stretchAnchorM, setStretchAnchorM] = useState<number | null>(null);
 
+  // Limites editáveis para alerta "Trocar em breve"
+  const [alertWarningKm, setAlertWarningKm] = useState<number>(DEFAULT_ALERT_WARNING_KM);
+  const [alertWarningDays, setAlertWarningDays] = useState<number>(DEFAULT_ALERT_WARNING_DAYS);
+  const [editingAlertField, setEditingAlertField] = useState<'km' | 'days' | null>(null);
+
+  const pendingRestoreDialogRef = useRef<HTMLDivElement | null>(null);
+  useModalFocusAndScrollLock(Boolean(pendingRestore), pendingRestoreDialogRef);
+
   const refreshAutoBackups = async (options?: {
     scanFolder?: boolean;
     requestPermissionIfFirstTime?: boolean;
@@ -250,6 +294,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     getSettings()
       .then((st) => {
         if (st.githubRepo) setGithubRepo(st.githubRepo);
+        setAlertWarningKm(st.alertWarningKm);
+        setAlertWarningDays(st.alertWarningDays);
       })
       .catch(() => {});
     return () => {
@@ -277,6 +323,61 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setStatusMsg({ text: 'Armazenamento padrão mantido pelo navegador.' });
     }
   };
+
+  const panelStyles: { id: PanelStyleType; name: string; desc: string }[] = [
+    {
+      id: 'default',
+      name: 'Padrão',
+      desc: 'Visual clássico do Car Control com temas livres',
+    },
+    {
+      id: 'rally',
+      name: 'Rally Clássico',
+      desc: 'Mostradores com ponteiro e odômetro mecânico',
+    },
+    {
+      id: 'scandi',
+      name: 'Escandinavo Clean',
+      desc: 'Traços finos, leitura leve e menos poluição visual',
+    },
+    {
+      id: 'stealth',
+      name: 'Stealth Noturno',
+      desc: 'Baixa luminosidade noturna com grade HUD e LEDs',
+    },
+  ];
+
+  const stealthAccents: {
+    id: StealthAccentType;
+    name: string;
+    desc: string;
+    swatchStyle: React.CSSProperties;
+  }[] = [
+    {
+      id: 'phosphor',
+      name: 'Verde-fósforo',
+      desc: 'Padrão noturno',
+      swatchStyle: {
+        background: 'linear-gradient(135deg, #14b8a6 0%, #4ade80 100%)',
+      },
+    },
+    {
+      id: 'amber',
+      name: 'Âmbar suave',
+      desc: 'Leitura quente',
+      swatchStyle: {
+        background: 'linear-gradient(135deg, #d97706 0%, #fbbf24 100%)',
+      },
+    },
+    {
+      id: 'crimson',
+      name: 'Vermelho-escuro',
+      desc: 'Máxima visão noturna',
+      swatchStyle: {
+        background: 'linear-gradient(135deg, #991b1b 0%, #f87171 100%)',
+      },
+    },
+  ];
 
   const themes: { id: ThemeType; name: string; gradient: string }[] = [
     { id: 'amber', name: 'Âmbar Rally', gradient: 'from-amber-500 via-amber-400 to-yellow-500' },
@@ -447,7 +548,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     try {
       const parts = await getParts(activeVehicle.id);
       const history = await getHistory(activeVehicle.id);
-      const csvContent = exportCsvReport(activeVehicle, parts, history);
+      const st = await getSettings();
+      const csvContent = exportCsvReport(
+        activeVehicle,
+        parts,
+        history,
+        st.alertWarningKm,
+        st.alertWarningDays
+      );
       const dateStr = new Date().toISOString().slice(0, 10);
       const cleanVehicle = activeVehicle.name.toLowerCase().replace(/[^a-z0-9]+/gi, '_').replace(/^_+|_+$/g, '') || 'veiculo';
       const fileName = `relatorio_manutencao_${cleanVehicle}_${dateStr}.csv`;
@@ -842,8 +950,42 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const isUpdateReady =
     activeUpdateState.phase === 'available' || activeUpdateState.swWaiting;
 
+  const handleSaveAlertThreshold = async (field: 'km' | 'days', value: number) => {
+    const clean = Math.max(0, Math.round(value));
+    if (field === 'km') {
+      setAlertWarningKm(clean);
+      await updateSetting('alertWarningKm', String(clean));
+    } else {
+      setAlertWarningDays(clean);
+      await updateSetting('alertWarningDays', String(clean));
+    }
+    setEditingAlertField(null);
+    await onReloadData();
+    setStatusMsg({
+      text:
+        field === 'km'
+          ? `Aviso "Trocar em breve" ajustado para ${formatNumber(clean)} km antes.`
+          : `Aviso "Trocar em breve" ajustado para ${clean} dias antes.`,
+    });
+  };
+
+  const handleResetAlertThresholds = async () => {
+    setAlertWarningKm(DEFAULT_ALERT_WARNING_KM);
+    setAlertWarningDays(DEFAULT_ALERT_WARNING_DAYS);
+    await updateSetting('alertWarningKm', String(DEFAULT_ALERT_WARNING_KM));
+    await updateSetting('alertWarningDays', String(DEFAULT_ALERT_WARNING_DAYS));
+    await onReloadData();
+    setStatusMsg({
+      text: `Limites restaurados para o padrão (${DEFAULT_ALERT_WARNING_KM} km e ${DEFAULT_ALERT_WARNING_DAYS} dias).`,
+    });
+  };
+
   return (
-    <div className="flex flex-col space-y-6 w-full max-w-5xl mx-auto pb-16 min-w-0 animate-in fade-in duration-200">
+    <TouchScrollContainer
+      className="flex-1 min-h-0 w-full max-w-5xl mx-auto animate-in fade-in duration-200"
+      contentClassName="flex flex-col space-y-6 pb-12 pr-1"
+      ariaLabel="Ajustes do sistema"
+    >
       <div className="min-w-0">
         <h2 className="cockpit-text-fluid-title font-black cockpit-text-primary tracking-tight uppercase">
           Ajustes do Cockpit
@@ -871,10 +1013,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       )}
 
       {/* SEÇÃO 0: Atualização Automática do App */}
-      <div className="cockpit-card rounded-3xl p-5 sm:p-8 flex flex-col space-y-5 min-w-0 overflow-hidden">
+      <div className="cockpit-card p-5 sm:p-8 flex flex-col space-y-5 min-w-0 overflow-hidden">
         <div className="flex flex-wrap items-center justify-between cockpit-wrap-3 min-w-0">
           <div className="flex items-center space-x-3 min-w-0">
-            <div className="cockpit-subcard w-12 h-12 rounded-2xl flex items-center justify-center text-[var(--accent-text)] shrink-0">
+            <div className="cockpit-subcard w-12 h-12 flex items-center justify-center text-[var(--accent-text)] shrink-0">
               <RefreshCw size={24} className={activeUpdateState.checking ? 'animate-spin' : ''} />
             </div>
             <div className="min-w-0">
@@ -952,7 +1094,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <button
               type="button"
               onClick={() => void appUpdater.applyUpdateNow()}
-              className="min-h-[48px] px-5 rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] font-black text-[15px] shrink-0 transition-all active:scale-95"
+              className="cockpit-btn-primary min-h-[48px] px-5 font-black text-[15px] shrink-0 transition-all active:scale-95"
             >
               Atualizar agora
             </button>
@@ -973,70 +1115,377 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         )}
       </div>
 
-      {/* SEÇÃO 1: Os 6 Temas em amostras grandes (80px) */}
-      <div className="cockpit-card rounded-3xl p-6 sm:p-8 flex flex-col space-y-5">
-        <div className="flex items-center space-x-3">
-          <div className="cockpit-subcard w-12 h-12 rounded-2xl flex items-center justify-center text-[var(--accent-text)]">
-            <Palette size={26} />
+      {/* SEÇÃO 0.5: Limites do Alerta "Trocar em breve" */}
+      <div className="cockpit-card p-5 sm:p-8 flex flex-col space-y-4 min-w-0">
+        <div className="flex flex-wrap items-center justify-between cockpit-wrap-3 min-w-0">
+          <div className="flex items-center space-x-3 min-w-0">
+            <div className="cockpit-subcard w-12 h-12 flex items-center justify-center cockpit-status-warn shrink-0">
+              <AlertTriangle size={24} />
+            </div>
+            <div className="min-w-0">
+              <h3 className="text-xl sm:text-2xl font-black cockpit-text-primary tracking-tight uppercase">
+                Alerta &quot;Trocar em breve&quot;
+              </h3>
+              <p className="text-[14px] sm:text-base cockpit-text-secondary font-bold mt-0.5">
+                Define quantos quilômetros ou dias antes da próxima troca a peça entra em aviso amarelo.
+              </p>
+            </div>
           </div>
-          <div>
-            <h3 className="text-2xl font-black cockpit-text-primary tracking-tight uppercase">
-              Cores do Cockpit (6 Temas)
-            </h3>
+
+          <button
+            type="button"
+            onClick={() => void handleResetAlertThresholds()}
+            className="cockpit-btn-secondary min-h-[52px] px-4 rounded-2xl font-black text-[14px] flex items-center space-x-2 shrink-0"
+          >
+            <RotateCcw size={16} />
+            <span>Restaurar padrão</span>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <button
+            type="button"
+            onClick={() => setEditingAlertField('km')}
+            className="cockpit-subcard min-h-[82px] p-4 rounded-2xl border-2 border-transparent hover:border-[var(--accent-border)] text-left flex items-center justify-between space-x-3 transition-all active:scale-98"
+          >
+            <div className="min-w-0">
+              <div className="text-[14px] uppercase font-black cockpit-text-secondary">
+                Antecedência por km
+              </div>
+              <div className="text-2xl font-black font-mono-numbers text-[var(--accent-text)] mt-0.5">
+                {formatNumber(alertWarningKm)} km
+              </div>
+            </div>
+            <span className="cockpit-btn-secondary px-4 py-2.5 rounded-xl font-black text-[14px] shrink-0">
+              Alterar
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setEditingAlertField('days')}
+            className="cockpit-subcard min-h-[82px] p-4 rounded-2xl border-2 border-transparent hover:border-[var(--accent-border)] text-left flex items-center justify-between space-x-3 transition-all active:scale-98"
+          >
+            <div className="min-w-0">
+              <div className="text-[14px] uppercase font-black cockpit-text-secondary">
+                Antecedência por dias
+              </div>
+              <div className="text-2xl font-black font-mono-numbers text-[var(--accent-text)] mt-0.5">
+                {alertWarningDays} {alertWarningDays === 1 ? 'dia' : 'dias'}
+              </div>
+            </div>
+            <span className="cockpit-btn-secondary px-4 py-2.5 rounded-xl font-black text-[14px] shrink-0">
+              Alterar
+            </span>
+          </button>
+        </div>
+      </div>
+
+      {/* SEÇÃO 1: Estilo do painel (acima das cores) */}
+      <div
+        id="settings-panel-style-section"
+        className="cockpit-card p-6 sm:p-8 flex flex-col space-y-5 min-w-0"
+      >
+        <div className="flex flex-wrap items-center justify-between cockpit-wrap-3 min-w-0">
+          <div className="flex items-center space-x-3 min-w-0">
+            <div className="cockpit-subcard w-12 h-12 flex items-center justify-center text-[var(--accent-text)] shrink-0">
+              <Layers size={26} />
+            </div>
+            <div className="min-w-0">
+              <h3 className="text-2xl font-black cockpit-text-primary tracking-tight uppercase">
+                Estilo do painel
+              </h3>
+              <p className="text-[14px] sm:text-base cockpit-text-secondary font-bold mt-0.5">
+                {autoStealthNight && effectivePanelStyle === 'stealth' && currentPanelStyle !== 'stealth'
+                  ? 'Stealth Noturno ativo automaticamente pelo horário noturno.'
+                  : 'Escolha o visual dos mostradores, odômetro, barra do tanque e cartões.'}
+              </p>
+            </div>
           </div>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-4 pt-2">
-          {themes.map((t) => {
-            const isSelected = currentTheme === t.id;
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {panelStyles.map((ps) => {
+            const isSelected = currentPanelStyle === ps.id;
             return (
               <button
-                key={t.id}
+                key={ps.id}
                 type="button"
-                onClick={() => onThemeChange(t.id)}
-                className={`flex flex-col items-center space-y-2.5 p-3.5 rounded-2xl border-2 transition-all active:scale-95 ${
+                data-panel-option={ps.id}
+                aria-pressed={isSelected}
+                onClick={() => onPanelStyleChange?.(ps.id)}
+                className={`min-h-[146px] p-3.5 border-2 text-left flex flex-col justify-between space-y-3 transition-all active:scale-98 min-w-0 ${
                   isSelected
-                    ? 'cockpit-btn-secondary border-[var(--accent)] shadow-[0_0_24px_rgba(var(--accent-rgb),0.4)]'
+                    ? 'cockpit-btn-secondary border-[var(--accent)]'
                     : 'cockpit-subcard hover:opacity-95'
                 }`}
               >
-                <div
-                  className={`w-20 h-20 rounded-2xl bg-gradient-to-br ${t.gradient} flex items-center justify-center shadow-lg transition-transform ${
-                    isSelected ? 'scale-105 ring-4 ring-white/30' : 'opacity-90'
-                  }`}
-                >
+                <PanelStylePreview styleId={ps.id} stealthAccent={currentStealthAccent} />
+
+                <div className="flex items-start justify-between space-x-2 min-w-0">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-base sm:text-lg font-black cockpit-text-primary leading-tight">
+                      {ps.name}
+                    </div>
+                    <div className="text-[14px] cockpit-text-secondary font-semibold mt-0.5 leading-snug">
+                      {ps.desc}
+                    </div>
+                  </div>
                   {isSelected && (
-                    <div className="w-9 h-9 rounded-full bg-black/75 flex items-center justify-center text-white shadow">
-                      <Check size={22} strokeWidth={3.5} />
+                    <div className="w-8 h-8 rounded-lg bg-[var(--accent)] text-[var(--accent-fg)] flex items-center justify-center shrink-0">
+                      <Check size={18} strokeWidth={3.5} />
                     </div>
                   )}
                 </div>
-                <span className="text-base font-black text-center leading-tight cockpit-text-primary">
-                  {t.name}
-                </span>
               </button>
             );
           })}
         </div>
+
+        {/* Troca automática para Stealth Noturno */}
+        <div className="cockpit-subcard p-4 flex flex-col space-y-3.5 min-w-0">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={autoStealthNight}
+            onClick={() => onAutoStealthNightChange?.(!autoStealthNight)}
+            className={`min-h-[64px] p-3.5 rounded-xl border-2 text-left flex items-center justify-between space-x-3 transition-all min-w-0 ${
+              autoStealthNight
+                ? 'bg-accent/15 border-[var(--accent)]'
+                : 'cockpit-display hover:opacity-95'
+            }`}
+          >
+            <div className="flex items-center space-x-3 min-w-0">
+              <Moon size={22} className="text-[var(--accent-text)] shrink-0" />
+              <div className="min-w-0">
+                <div className="text-[16px] sm:text-lg font-black cockpit-text-primary">
+                  Alternar para Stealth automaticamente à noite
+                </div>
+                <div className="text-[14px] cockpit-text-secondary font-semibold mt-0.5 leading-snug">
+                  Aplica o estilo Stealth Noturno durante a faixa de horário definida (padrão 18h às 6h).
+                </div>
+              </div>
+            </div>
+            <span
+              className={`px-3.5 py-1.5 rounded-xl text-[14px] font-black shrink-0 ${
+                autoStealthNight
+                  ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                  : 'bg-black/25 cockpit-text-secondary'
+              }`}
+            >
+              {autoStealthNight ? 'LIGADO' : 'DESLIGADO'}
+            </span>
+          </button>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0">
+            <div className="cockpit-display p-3 flex items-center justify-between space-x-2 min-w-0">
+              <div className="min-w-0">
+                <div className="text-[14px] font-black uppercase cockpit-text-secondary">
+                  Início noturno
+                </div>
+                <div className="text-xl font-black font-mono-numbers text-[var(--accent-text)]">
+                  {String(autoStealthStartHour).padStart(2, '0')}h00
+                </div>
+              </div>
+              <div className="flex items-center space-x-2 shrink-0">
+                <button
+                  type="button"
+                  aria-label="Diminuir hora inicial"
+                  onClick={() =>
+                    onAutoStealthHoursChange?.((autoStealthStartHour + 23) % 24, autoStealthEndHour)
+                  }
+                  className="cockpit-btn-secondary w-12 h-12 min-w-[48px] min-h-[48px] flex items-center justify-center"
+                >
+                  <Minus size={18} />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Aumentar hora inicial"
+                  onClick={() =>
+                    onAutoStealthHoursChange?.((autoStealthStartHour + 1) % 24, autoStealthEndHour)
+                  }
+                  className="cockpit-btn-secondary w-12 h-12 min-w-[48px] min-h-[48px] flex items-center justify-center"
+                >
+                  <Plus size={18} />
+                </button>
+              </div>
+            </div>
+
+            <div className="cockpit-display p-3 flex items-center justify-between space-x-2 min-w-0">
+              <div className="min-w-0">
+                <div className="text-[14px] font-black uppercase cockpit-text-secondary">
+                  Fim noturno
+                </div>
+                <div className="text-xl font-black font-mono-numbers text-[var(--accent-text)]">
+                  {String(autoStealthEndHour).padStart(2, '0')}h00
+                </div>
+              </div>
+              <div className="flex items-center space-x-2 shrink-0">
+                <button
+                  type="button"
+                  aria-label="Diminuir hora final"
+                  onClick={() =>
+                    onAutoStealthHoursChange?.(autoStealthStartHour, (autoStealthEndHour + 23) % 24)
+                  }
+                  className="cockpit-btn-secondary w-12 h-12 min-w-[48px] min-h-[48px] flex items-center justify-center"
+                >
+                  <Minus size={18} />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Aumentar hora final"
+                  onClick={() =>
+                    onAutoStealthHoursChange?.(autoStealthStartHour, (autoStealthEndHour + 1) % 24)
+                  }
+                  className="cockpit-btn-secondary w-12 h-12 min-w-[48px] min-h-[48px] flex items-center justify-center"
+                >
+                  <Plus size={18} />
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* SEÇÃO 1.5: Cores (3 sub-cores no Stealth Noturno; paleta fixa no Rally; 6 temas no Padrão/Escandinavo) */}
+      <div className="cockpit-card p-6 sm:p-8 flex flex-col space-y-5">
+        <div className="flex items-center space-x-3">
+          <div className="cockpit-subcard w-12 h-12 flex items-center justify-center text-[var(--accent-text)]">
+            <Palette size={26} />
+          </div>
+          <div>
+            <h3 className="text-2xl font-black cockpit-text-primary tracking-tight uppercase">
+              {effectivePanelStyle === 'stealth'
+                ? 'Cores do Stealth Noturno (3 Variações)'
+                : effectivePanelStyle === 'scandi'
+                ? 'Cor de Destaque (Escandinavo Clean)'
+                : effectivePanelStyle === 'rally'
+                ? 'Cores do Rally Clássico'
+                : 'Cores do Cockpit (6 Temas)'}
+            </h3>
+            {effectivePanelStyle === 'rally' && (
+              <p className="text-[14px] cockpit-text-secondary font-bold mt-0.5">
+                O estilo Rally Clássico utiliza paleta fixa laranja e vermelha para preservar os mostradores analógicos.
+              </p>
+            )}
+            {effectivePanelStyle === 'scandi' && (
+              <p className="text-[14px] cockpit-text-secondary font-bold mt-0.5">
+                A cor selecionada é aplicada como destaque dos botões e anéis no Escandinavo Clean.
+              </p>
+            )}
+          </div>
+        </div>
+
+        {effectivePanelStyle === 'stealth' ? (
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2">
+            {stealthAccents.map((sa) => {
+              const isSelected = currentStealthAccent === sa.id;
+              return (
+                <button
+                  key={sa.id}
+                  type="button"
+                  data-stealth-option={sa.id}
+                  onClick={() => onStealthAccentChange?.(sa.id)}
+                  className={`flex items-center space-x-4 p-4 border-2 transition-all active:scale-95 text-left ${
+                    isSelected
+                      ? 'cockpit-btn-secondary border-[var(--accent)]'
+                      : 'cockpit-subcard hover:opacity-95'
+                  }`}
+                >
+                  <div
+                    className="w-16 h-16 rounded-xl flex items-center justify-center shrink-0 border border-white/15"
+                    style={sa.swatchStyle}
+                  >
+                    {isSelected && (
+                      <div className="w-8 h-8 rounded-full bg-black/75 flex items-center justify-center text-white">
+                        <Check size={20} strokeWidth={3.5} />
+                      </div>
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-base sm:text-lg font-black cockpit-text-primary leading-tight">
+                      {sa.name}
+                    </div>
+                    <div className="text-[14px] cockpit-text-secondary font-semibold mt-0.5">
+                      {sa.desc}
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <div
+            className={`grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-4 pt-2 ${
+              effectivePanelStyle === 'rally' ? 'opacity-45 pointer-events-none' : ''
+            }`}
+            aria-disabled={effectivePanelStyle === 'rally'}
+          >
+            {themes.map((t) => {
+              const isSelected = currentTheme === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  disabled={effectivePanelStyle === 'rally'}
+                  onClick={() => onThemeChange(t.id)}
+                  className={`flex flex-col items-center space-y-2.5 p-3.5 border-2 transition-all active:scale-95 ${
+                    isSelected
+                      ? 'cockpit-btn-secondary border-[var(--accent)]'
+                      : 'cockpit-subcard hover:opacity-95'
+                  }`}
+                >
+                  <div
+                    className={`w-20 h-20 rounded-2xl bg-gradient-to-br ${t.gradient} flex items-center justify-center shadow-lg transition-transform ${
+                      isSelected ? 'scale-105 ring-4 ring-white/30' : 'opacity-90'
+                    }`}
+                  >
+                    {isSelected && (
+                      <div className="w-9 h-9 rounded-full bg-black/75 flex items-center justify-center text-white shadow">
+                        <Check size={22} strokeWidth={3.5} />
+                      </div>
+                    )}
+                  </div>
+                  <span className="text-base font-black text-center leading-tight cockpit-text-primary">
+                    {t.name}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* SEÇÃO 2: Os 4 Estilos de Fundo */}
-      <div className="cockpit-card rounded-3xl p-6 sm:p-8 flex flex-col space-y-5">
-        <h3 className="text-2xl font-black cockpit-text-primary tracking-tight uppercase">
-          Estilo do Fundo (4 Modos)
-        </h3>
+      <div className="cockpit-card p-6 sm:p-8 flex flex-col space-y-5">
+        <div className="min-w-0">
+          <h3 className="text-2xl font-black cockpit-text-primary tracking-tight uppercase">
+            Estilo do Fundo (4 Modos)
+          </h3>
+          {effectivePanelStyle !== 'default' && (
+            <p className="text-[14px] cockpit-text-secondary font-bold mt-1">
+              No estilo de painel ativo, o fundo próprio do painel tem prioridade automática.
+            </p>
+          )}
+        </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div
+          className={`grid grid-cols-1 sm:grid-cols-2 gap-4 ${
+            effectivePanelStyle !== 'default' ? 'opacity-50 pointer-events-none' : ''
+          }`}
+          aria-disabled={effectivePanelStyle !== 'default'}
+        >
           {bgStyles.map((b) => {
             const isSelected = currentBgStyle === b.id;
             return (
               <button
                 key={b.id}
                 type="button"
+                disabled={effectivePanelStyle !== 'default'}
                 onClick={() => onBgStyleChange(b.id)}
-                className={`min-h-[84px] p-5 rounded-2xl border-2 text-left flex items-center justify-between space-x-4 transition-all active:scale-98 ${
+                className={`min-h-[84px] p-5 border-2 text-left flex items-center justify-between space-x-4 transition-all active:scale-98 ${
                   isSelected
-                    ? 'bg-accent/15 border-[var(--accent)] shadow-[0_0_24px_rgba(var(--accent-rgb),0.28)]'
+                    ? 'bg-accent/15 border-[var(--accent)]'
                     : 'cockpit-subcard hover:opacity-95'
                 }`}
               >
@@ -1059,10 +1508,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </div>
 
       {/* SEÇÃO 2.5: Modo Leve (Desempenho para Centrais com 1 GB RAM) */}
-      <div className="cockpit-card rounded-3xl p-6 sm:p-8 flex flex-col space-y-5">
+      <div className="cockpit-card p-6 sm:p-8 flex flex-col space-y-5">
         <div className="flex flex-wrap items-center justify-between cockpit-wrap-3">
           <div className="flex items-center space-x-3">
-            <div className="cockpit-subcard w-12 h-12 rounded-2xl flex items-center justify-center text-[var(--accent-text)]">
+            <div className="cockpit-subcard w-12 h-12 flex items-center justify-center text-[var(--accent-text)]">
               <Gauge size={26} />
             </div>
             <div>
@@ -1070,7 +1519,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 Modo Leve (Desempenho)
               </h3>
               <p className="text-sm sm:text-base cockpit-text-secondary font-bold mt-0.5">
-                Reduz sombras, blur e animações pesadas. Status atual:{' '}
+                Reduz sombras, brilhos, texturas e animações pesadas. Status atual:{' '}
                 <span className="cockpit-text-primary">{lowPerfActiveNow ? 'Ativado' : 'Desativado'}</span>
                 {lowPerfPref === 'auto' ? ` (${lowPerfDetail})` : ''}
               </p>
@@ -1116,10 +1565,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </div>
 
       {/* SEÇÃO 2.8: Odômetro Automático via GPS */}
-      <div className="cockpit-card rounded-3xl p-6 sm:p-8 flex flex-col space-y-5 min-w-0 overflow-hidden">
+      <div className="cockpit-card p-6 sm:p-8 flex flex-col space-y-5 min-w-0 overflow-hidden">
         <div className="flex flex-wrap items-center justify-between cockpit-wrap-3 min-w-0">
           <div className="flex items-center space-x-3 min-w-0">
-            <div className="cockpit-subcard w-12 h-12 rounded-2xl flex items-center justify-center text-[var(--accent-text)] shrink-0">
+            <div className="cockpit-subcard w-12 h-12 flex items-center justify-center text-[var(--accent-text)] shrink-0">
               <MapPin size={26} />
             </div>
             <div className="min-w-0">
@@ -1305,7 +1754,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               type="button"
               disabled={gpsBusy}
               onClick={handleApplyCalibration}
-              className="min-h-[48px] px-5 rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] font-black text-sm disabled:opacity-60"
+              className="cockpit-btn-primary min-h-[48px] px-5 font-black text-sm disabled:opacity-60"
             >
               Calcular e aplicar fator
             </button>
@@ -1397,11 +1846,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       {/* SEÇÃO 3: Backups & Dados Locais */}
       <div
         id="settings-backups-section"
-        className="cockpit-card rounded-3xl p-6 sm:p-8 flex flex-col space-y-6 min-w-0"
+        className="cockpit-card p-6 sm:p-8 flex flex-col space-y-6 min-w-0"
       >
         <div className="flex flex-wrap items-center justify-between cockpit-wrap-3 min-w-0">
           <div className="flex items-center space-x-3 min-w-0">
-            <div className="cockpit-subcard w-12 h-12 rounded-2xl flex items-center justify-center text-[var(--accent-text)] shrink-0">
+            <div className="cockpit-subcard w-12 h-12 flex items-center justify-center text-[var(--accent-text)] shrink-0">
               <HardDrive size={26} />
             </div>
             <div className="min-w-0">
@@ -1461,7 +1910,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               type="button"
               disabled={retryingSave}
               onClick={handleRetrySaveNow}
-              className="min-h-[48px] px-4 rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] font-black text-[14px] shrink-0 disabled:opacity-60"
+              className="cockpit-btn-primary min-h-[48px] px-4 font-black text-[14px] shrink-0 disabled:opacity-60"
             >
               {retryingSave ? 'Tentando…' : 'Tentar novamente'}
             </button>
@@ -1470,7 +1919,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         {/* Permissão para Android 9 ou inferior */}
         {folderStatus?.available && folderStatus.needsPermission && (
-          <div className="cockpit-alert-warn p-4 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between space-y-3 sm:space-y-0 sm:space-x-4 min-w-0">
+          <div className="cockpit-alert-warn cockpit-alert-strip-box p-4 flex flex-col sm:flex-row sm:items-center justify-between space-y-3 sm:space-y-0 sm:space-x-4 min-w-0">
             <p className="text-[14px] sm:text-base font-bold leading-snug min-w-0">
               {folderStatus.permissionExplanation ||
                 `No Android 9 ou inferior, o Car Control precisa da permissão de armazenamento para salvar e ler backups em ${BACKUP_FOLDER_DISPLAY_PATH}.`}
@@ -1478,7 +1927,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <button
               type="button"
               onClick={() => void handleRequestFolderPermission()}
-              className="min-h-[52px] px-5 rounded-2xl bg-[var(--accent)] text-[var(--accent-fg)] font-black text-[15px] shrink-0"
+              className="cockpit-btn-primary min-h-[52px] px-5 font-black text-[15px] shrink-0"
             >
               Liberar permissão
             </button>
@@ -1519,7 +1968,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             type="button"
             disabled={savingBackupNow}
             onClick={() => void handleBackupNow()}
-            className="min-h-[60px] px-5 py-3 rounded-2xl bg-[var(--accent)] hover:brightness-110 active:scale-95 text-[var(--accent-fg)] font-black text-base flex items-center justify-center space-x-2.5 transition-all disabled:opacity-60"
+            className="cockpit-btn-primary min-h-[60px] px-5 py-3 hover:brightness-110 active:scale-95 font-black text-base flex items-center justify-center space-x-2.5 transition-all disabled:opacity-60"
           >
             <Download size={20} className="shrink-0" />
             <span>{savingBackupNow ? 'Salvando backup…' : 'Fazer backup agora'}</span>
@@ -1529,7 +1978,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             type="button"
             disabled={scanningFolder}
             onClick={() => void handleScanFolder()}
-            className="cockpit-btn-secondary min-h-[60px] px-5 py-3 rounded-2xl active:scale-95 font-black text-base flex items-center justify-center space-x-2.5 transition-all disabled:opacity-60"
+            className="cockpit-btn-secondary min-h-[60px] px-5 py-3 active:scale-95 font-black text-base flex items-center justify-center space-x-2.5 transition-all disabled:opacity-60"
           >
             <FolderOpen size={20} className="text-cyan-400 shrink-0" />
             <span>{scanningFolder ? 'Lendo pasta…' : 'Ler pasta'}</span>
@@ -1538,7 +1987,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <button
             type="button"
             onClick={() => void handleDownloadCsv()}
-            className="cockpit-btn-secondary min-h-[60px] px-5 py-3 rounded-2xl active:scale-95 font-black text-base flex items-center justify-center space-x-2.5 transition-all"
+            className="cockpit-btn-secondary min-h-[60px] px-5 py-3 active:scale-95 font-black text-base flex items-center justify-center space-x-2.5 transition-all"
           >
             <FileSpreadsheet size={20} className="text-emerald-500 shrink-0" />
             <span>Exportar relatório CSV</span>
@@ -1568,7 +2017,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               Nenhum backup salvo ainda. Toque em &quot;Fazer backup agora&quot; para criar a primeira cópia.
             </div>
           ) : (
-            <div className="flex flex-col space-y-2.5">
+            <TouchScrollContainer
+              className="max-h-[340px]"
+              contentClassName="flex flex-col space-y-2.5 pr-1"
+              ariaLabel="Lista de cópias de backup"
+            >
               {autoBackups.map((entry) => {
                 const originLabel = entry.origin === 'folder' ? 'Pasta' : 'Interno';
                 const kmLabel =
@@ -1580,6 +2033,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     ? 'Antes da restauração'
                     : entry.reason === 'pre-update'
                     ? 'Antes da atualização'
+                    : entry.reason === 'pre-repair'
+                    ? 'Antes da correção de datas'
                     : entry.reason === 'external'
                     ? 'Arquivo externo'
                     : null;
@@ -1624,14 +2079,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       type="button"
                       disabled={validatingRestore || applyingRestore}
                       onClick={() => void handleRestoreFromEntry(entry)}
-                      className="min-h-[56px] px-6 rounded-2xl bg-[var(--accent)] hover:brightness-110 active:scale-95 text-[var(--accent-fg)] font-black text-base transition-all shrink-0 disabled:opacity-50"
+                      className="cockpit-btn-primary min-h-[56px] px-6 hover:brightness-110 active:scale-95 font-black text-base transition-all shrink-0 disabled:opacity-50"
                     >
                       {validatingRestore ? 'Validando…' : 'Restaurar'}
                     </button>
                   </div>
                 );
               })}
-            </div>
+            </TouchScrollContainer>
           )}
 
           {preMigrationBackups.length > 0 && (
@@ -1666,7 +2121,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         type="button"
                         disabled={validatingRestore || applyingRestore || deletingPreMigId === entry.id}
                         onClick={() => void handleRestoreFromEntry(entry)}
-                        className="min-h-[56px] px-5 rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] font-black text-[15px] transition-all active:scale-95 disabled:opacity-50"
+                        className="cockpit-btn-primary min-h-[56px] px-5 font-black text-[15px] transition-all active:scale-95 disabled:opacity-50"
                       >
                         Restaurar
                       </button>
@@ -1674,7 +2129,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         type="button"
                         disabled={validatingRestore || applyingRestore || deletingPreMigId === entry.id}
                         onClick={() => void handleDeletePreMigrationBackup(entry.id)}
-                        className="cockpit-btn-secondary min-h-[56px] px-4 rounded-xl font-black text-[14px] transition-all active:scale-95 disabled:opacity-50"
+                        className="cockpit-btn-secondary min-h-[56px] px-4 font-black text-[14px] transition-all active:scale-95 disabled:opacity-50"
                       >
                         {deletingPreMigId === entry.id ? 'Apagando…' : 'Apagar'}
                       </button>
@@ -1780,7 +2235,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     type="button"
                     disabled={validatingRestore || applyingRestore}
                     onClick={() => void handleRestoreTextBackup()}
-                    className="min-h-[56px] px-6 rounded-2xl bg-[var(--accent)] text-[var(--accent-fg)] font-black text-base disabled:opacity-60"
+                    className="cockpit-btn-primary min-h-[56px] px-6 font-black text-base disabled:opacity-60"
                   >
                     {validatingRestore ? 'Validando…' : 'Validar e restaurar'}
                   </button>
@@ -1861,7 +2316,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <button
                 type="button"
                 onClick={install}
-                className="min-h-[60px] px-7 rounded-2xl bg-[var(--accent)] hover:brightness-110 active:scale-95 text-[var(--accent-fg)] font-black text-base shrink-0 shadow-[0_0_20px_rgba(var(--accent-rgb),0.4)] transition-all flex items-center justify-center space-x-2.5"
+                className="cockpit-btn-primary min-h-[60px] px-7 hover:brightness-110 active:scale-95 font-black text-base shrink-0 transition-all flex items-center justify-center space-x-2.5"
               >
                 <Download size={22} strokeWidth={2.8} />
                 <span>Instalar Aplicativo</span>
@@ -1870,7 +2325,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <button
                 type="button"
                 onClick={() => setShowIOSGuide((v) => !v)}
-                className="min-h-[60px] px-7 rounded-2xl bg-[var(--accent)] hover:brightness-110 active:scale-95 text-[var(--accent-fg)] font-black text-base shrink-0 transition-all"
+                className="cockpit-btn-primary min-h-[60px] px-7 hover:brightness-110 active:scale-95 font-black text-base shrink-0 transition-all"
               >
                 Como Instalar no iOS
               </button>
@@ -1892,9 +2347,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             snap.source === 'android-native'
               ? 'Relógio nativo Android'
               : snap.source === 'gps-fallback'
-              ? 'GPS (relógio da central zerado)'
+              ? 'GPS (relógio do aparelho corrigido via satélite)'
               : snap.source === 'saved-fallback'
-              ? 'Última data salva (relógio zerado)'
+              ? 'Última data salva no banco (relógio desajustado)'
               : 'Relógio do sistema';
           const autoTimeLabel =
             snap.autoTimeEnabled === true
@@ -1926,7 +2381,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       snap.isSystemClockReset ? 'cockpit-alert-warn' : 'cockpit-alert-ok'
                     }`}
                   >
-                    {snap.isSystemClockReset ? 'Aguardando internet/GPS' : 'Sincronizado'}
+                    {snap.isSystemClockReset
+                      ? 'Alertas por data pausados'
+                      : snap.source === 'gps-fallback'
+                      ? 'Sincronizado via GPS'
+                      : 'Sincronizado'}
                   </span>
                   <button
                     type="button"
@@ -1934,7 +2393,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       const updated = clockSync.refreshNow();
                       setStatusMsg({
                         text: updated.isSystemClockReset
-                          ? `Relógio da central ainda zerado (${updated.systemDateText}). Usando referência ${updated.dateText}.`
+                          ? `Relógio do aparelho desajustado (${updated.systemDateText}). Alertas por data pausados; usando referência ${updated.dateText}.`
                           : `Hora sincronizada: ${updated.dateText} às ${updated.timeText}.`,
                       });
                     }}
@@ -2064,7 +2523,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                               text: 'Abrindo download do APK no navegador do sistema… Após baixar, toque no arquivo para instalar.',
                             });
                           }}
-                          className="min-h-[54px] px-5 rounded-2xl bg-[var(--accent)] hover:brightness-110 active:scale-95 text-[var(--accent-fg)] font-black text-[15px] flex items-center justify-center space-x-2 shadow-md"
+                          className="cockpit-btn-primary min-h-[54px] px-5 hover:brightness-110 active:scale-95 font-black text-[15px] flex items-center justify-center space-x-2"
                         >
                           <Download size={20} strokeWidth={2.8} />
                           <span>Baixar APK v{updateInfo.latestVersion}</span>
@@ -2083,7 +2542,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                 : targetUrl,
                             });
                           }}
-                          className="cockpit-btn-secondary min-h-[54px] px-4 rounded-2xl font-black text-[14px] flex items-center justify-center space-x-2"
+                          className="cockpit-btn-secondary min-h-[54px] px-4 font-black text-[14px] flex items-center justify-center space-x-2"
                         >
                           <Copy size={18} />
                           <span>Copiar link</span>
@@ -2095,7 +2554,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           href={updateInfo.releasePageUrl}
                           target={isNativeCapacitorPlatform() ? undefined : '_blank'}
                           rel={isNativeCapacitorPlatform() ? undefined : 'noopener noreferrer'}
-                          className="min-h-[54px] px-5 rounded-2xl bg-[var(--accent)] hover:brightness-110 active:scale-95 text-[var(--accent-fg)] font-black text-[15px] flex items-center justify-center space-x-2 shadow-md"
+                          className="cockpit-btn-primary min-h-[54px] px-5 hover:brightness-110 active:scale-95 font-black text-[15px] flex items-center justify-center space-x-2"
                         >
                           <ExternalLink size={20} />
                           <span>Abrir Release</span>
@@ -2179,13 +2638,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       {/* Modal de Confirmação Segura de Restauração */}
       {pendingRestore && (
         <div
+          ref={pendingRestoreDialogRef}
           role="alertdialog"
           aria-modal="true"
-          className="fixed top-0 right-0 bottom-0 left-0 z-50 bg-black/80 flex items-center justify-center p-4"
+          tabIndex={-1}
+          className="fixed top-0 right-0 bottom-0 left-0 z-[60] bg-black/80 flex items-center justify-center p-4"
         >
-          <div className="cockpit-card w-full max-w-lg rounded-3xl p-6 sm:p-7 flex flex-col space-y-5 border-2 border-[var(--accent)]">
+          <div className="cockpit-card w-full max-w-lg p-6 sm:p-7 flex flex-col space-y-5 border-2 border-[var(--accent)]">
             <div className="flex items-start space-x-3">
-              <div className="cockpit-subcard w-12 h-12 rounded-2xl flex items-center justify-center text-[var(--accent-text)] shrink-0">
+              <div className="cockpit-subcard w-12 h-12 flex items-center justify-center text-[var(--accent-text)] shrink-0">
                 <ShieldCheck size={26} />
               </div>
               <div className="min-w-0">
@@ -2198,7 +2659,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             </div>
 
-            <div className="cockpit-display p-4 rounded-2xl flex flex-col space-y-1.5">
+            <div className="cockpit-display p-4 flex flex-col space-y-1.5">
               <div className="text-base sm:text-lg font-black cockpit-text-primary">
                 {pendingRestore.summary.summaryText}
               </div>
@@ -2217,7 +2678,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 type="button"
                 disabled={applyingRestore}
                 onClick={() => setPendingRestore(null)}
-                className="cockpit-btn-secondary min-h-[56px] px-6 rounded-2xl font-black text-base disabled:opacity-50"
+                className="cockpit-btn-secondary min-h-[56px] px-6 font-black text-base disabled:opacity-50"
               >
                 Cancelar
               </button>
@@ -2225,7 +2686,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 type="button"
                 disabled={applyingRestore}
                 onClick={() => void handleConfirmSafeRestore()}
-                className="min-h-[56px] px-6 rounded-2xl bg-[var(--accent)] hover:brightness-110 active:scale-95 text-[var(--accent-fg)] font-black text-base disabled:opacity-50"
+                className="cockpit-btn-primary min-h-[56px] px-6 hover:brightness-110 active:scale-95 font-black text-base disabled:opacity-50"
               >
                 {applyingRestore ? 'Restaurando…' : 'Restaurar'}
               </button>
@@ -2233,6 +2694,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
       )}
-    </div>
+
+      {editingAlertField && (
+        <NumericModal
+          isOpen={true}
+          zIndexClass="z-[60]"
+          title={
+            editingAlertField === 'km'
+              ? 'Alerta Antes do Vencimento (km)'
+              : 'Alerta Antes do Vencimento (dias)'
+          }
+          subtitle={
+            editingAlertField === 'km'
+              ? `Padrão: ${DEFAULT_ALERT_WARNING_KM} km antes da próxima troca`
+              : `Padrão: ${DEFAULT_ALERT_WARNING_DAYS} dias antes da próxima troca`
+          }
+          mode={editingAlertField === 'km' ? 'km' : 'number'}
+          unit={editingAlertField === 'km' ? 'km' : 'dias'}
+          initialValue={editingAlertField === 'km' ? alertWarningKm : alertWarningDays}
+          onConfirm={(val) => {
+            void handleSaveAlertThreshold(editingAlertField, val);
+          }}
+          onClose={() => setEditingAlertField(null)}
+        />
+      )}
+    </TouchScrollContainer>
   );
 };

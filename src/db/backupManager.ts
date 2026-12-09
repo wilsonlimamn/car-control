@@ -44,6 +44,7 @@ export type BackupReason =
   | 'changes'
   | 'pre-update'
   | 'pre-restore'
+  | 'pre-repair'
   | 'external'
   | 'pre-migration';
 
@@ -380,6 +381,41 @@ export function markFirstDataSeenAt(nowMs = getEffectiveNowMs()): void {
   } catch {
     // Ignore
   }
+}
+
+export function sanitizeFutureBackupLocalStorage(rawNowMs: number): boolean {
+  if (!Number.isFinite(rawNowMs) || new Date(rawNowMs).getFullYear() < 2024) {
+    return false;
+  }
+  if (typeof localStorage === 'undefined') return false;
+  let cleaned = false;
+  const cutoffMs = rawNowMs + 60_000;
+  const todayIso = dateIsoFromMs(rawNowMs);
+
+  try {
+    const lastDay = localStorage.getItem(LS_LAST_DAILY_BACKUP_DAY_KEY);
+    if (lastDay && /^\d{4}-\d{2}-\d{2}$/.test(lastDay) && lastDay > todayIso) {
+      localStorage.removeItem(LS_LAST_DAILY_BACKUP_DAY_KEY);
+      cleaned = true;
+    }
+  } catch {
+    // Ignore
+  }
+
+  try {
+    const rawFirst = localStorage.getItem(LS_FIRST_DATA_AT_KEY);
+    if (rawFirst) {
+      const firstMs = Number(rawFirst);
+      if (Number.isFinite(firstMs) && firstMs > cutoffMs) {
+        localStorage.setItem(LS_FIRST_DATA_AT_KEY, String(rawNowMs));
+        cleaned = true;
+      }
+    }
+  } catch {
+    // Ignore
+  }
+
+  return cleaned;
 }
 
 export function getBackupAgeDays(nowMs = getEffectiveNowMs()): number | null {

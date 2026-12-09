@@ -1,4 +1,5 @@
 import type { Database } from 'sql.js';
+import { addToIsoDate, isValidIsoDate } from '../utils/calculations';
 import { DB_SCHEMA_SQL } from './schema';
 
 export interface ExpectedColumnSpec {
@@ -57,12 +58,14 @@ export const EXPECTED_SCHEMA: ExpectedTableSpec[] = [
         vehicle_id INTEGER NOT NULL DEFAULT 1,
         name TEXT NOT NULL DEFAULT '',
         category TEXT NOT NULL DEFAULT 'motor',
-        interval_km INTEGER NOT NULL DEFAULT 10000,
-        interval_months INTEGER NOT NULL DEFAULT 12,
+        interval_km INTEGER NOT NULL DEFAULT 0,
+        interval_months INTEGER NOT NULL DEFAULT 0,
         interval_days INTEGER NOT NULL DEFAULT 0,
         last_change_km INTEGER NOT NULL DEFAULT 0,
         last_change_date TEXT NOT NULL DEFAULT '2025-01-01',
-        due_date TEXT NOT NULL DEFAULT ''
+        due_date TEXT NOT NULL DEFAULT '',
+        next_change_km INTEGER DEFAULT NULL,
+        next_change_date TEXT NOT NULL DEFAULT ''
       );
     `,
     columns: [
@@ -76,6 +79,8 @@ export const EXPECTED_SCHEMA: ExpectedTableSpec[] = [
       { name: 'last_change_km', addColumnSql: 'last_change_km INTEGER NOT NULL DEFAULT 0' },
       { name: 'last_change_date', addColumnSql: "last_change_date TEXT NOT NULL DEFAULT '2025-01-01'" },
       { name: 'due_date', addColumnSql: "due_date TEXT NOT NULL DEFAULT ''" },
+      { name: 'next_change_km', addColumnSql: 'next_change_km INTEGER DEFAULT NULL' },
+      { name: 'next_change_date', addColumnSql: "next_change_date TEXT NOT NULL DEFAULT ''" },
     ],
   },
   {
@@ -235,9 +240,105 @@ export function buildAdditiveSchemaSql(db: Database): string {
     INSERT OR IGNORE INTO settings (key, value) VALUES ('gpsCalibrationFactor', '1.0');
     INSERT OR IGNORE INTO settings (key, value) VALUES ('autoUpdateEnabled', '1');
     INSERT OR IGNORE INTO settings (key, value) VALUES ('lastUpdateCheckAt', '');
+    INSERT OR IGNORE INTO settings (key, value) VALUES ('alertWarningKm', '500');
+    INSERT OR IGNORE INTO settings (key, value) VALUES ('alertWarningDays', '30');
   `);
 
   return statements.join('\n');
+}
+
+function migratePartsToNextChangeModel(db: Database): string {
+  const cols = getTableColumnNames(db, 'parts');
+  if (!cols.has('next_change_km')) {
+    db.run('ALTER TABLE "parts" ADD COLUMN next_change_km INTEGER DEFAULT NULL;');
+  }
+  if (!cols.has('next_change_date')) {
+    db.run('ALTER TABLE "parts" ADD COLUMN next_change_date TEXT NOT NULL DEFAULT \'\';');
+  }
+
+  const updatedCols = getTableColumnNames(db, 'parts');
+  const hasIntervalKm = updatedCols.has('interval_km');
+  const hasIntervalMonths = updatedCols.has('interval_months');
+  const hasIntervalDays = updatedCols.has('interval_days');
+  const hasDueDate = updatedCols.has('due_date');
+
+  const selectCols = [
+    'id',
+    'last_change_km',
+    'last_change_date',
+    'next_change_km',
+    'next_change_date',
+    hasIntervalKm ? 'interval_km' : '0 AS interval_km',
+    hasIntervalMonths ? 'interval_months' : '0 AS interval_months',
+    hasIntervalDays ? 'interval_days' : '0 AS interval_days',
+    hasDueDate ? 'due_date' : "'' AS due_date",
+  ].join(', ');
+
+  const rows: Array<{
+    id: number;
+    last_change_km: number;
+    last_change_date: string;
+    next_change_km: number | null;
+    next_change_date: string;
+    interval_km: number;
+    interval_months: number;
+    interval_days: number;
+    due_date: string;
+  }> = [];
+
+  const stmt = db.prepare(`SELECT ${selectCols} FROM parts`);
+  try {
+    while (stmt.step()) {
+      rows.push(stmt.getAsObject() as unknown as (typeof rows)[number]);
+    }
+  } finally {
+    stmt.free();
+  }
+
+  for (const row of rows) {
+    const existingNextKm =
+      typeof row.next_change_km === 'number' && Number.isFinite(row.next_change_km) && row.next_change_km > 0
+        ? row.next_change_km
+        : null;
+    const existingNextDate =
+      typeof row.next_change_date === 'string' && isValidIsoDate(row.next_change_date)
+        ? row.next_change_date.trim()
+        : '';
+
+    let computedNextKm: number | null = existingNextKm;
+    if (computedNextKm === null && Number(row.interval_km) > 0) {
+      computedNextKm = Math.max(0, Number(row.last_change_km || 0)) + Math.round(Number(row.interval_km));
+    }
+
+    let computedNextDate = existingNextDate;
+    if (!computedNextDate) {
+      const legacyDue = typeof row.due_date === 'string' ? row.due_date.trim() : '';
+      if (isValidIsoDate(legacyDue)) {
+        computedNextDate = legacyDue;
+      } else {
+        const months = Math.max(0, Math.round(Number(row.interval_months) || 0));
+        const days = Math.max(0, Math.round(Number(row.interval_days) || 0));
+        if ((months > 0 || days > 0) && isValidIsoDate(row.last_change_date)) {
+          computedNextDate = addToIsoDate(row.last_change_date, months, days);
+        }
+      }
+    }
+
+    if (computedNextKm !== row.next_change_km || computedNextDate !== (row.next_change_date || '')) {
+      db.run('UPDATE parts SET next_change_km = ?, next_change_date = ? WHERE id = ?', [
+        computedNextKm,
+        computedNextDate,
+        row.id,
+      ]);
+    }
+  }
+
+  return `
+    INSERT OR IGNORE INTO settings (key, value) VALUES ('alertWarningKm', '500');
+    INSERT OR IGNORE INTO settings (key, value) VALUES ('alertWarningDays', '30');
+    INSERT OR REPLACE INTO settings (key, value) VALUES ('schema_version', '6');
+    PRAGMA user_version = 6;
+  `;
 }
 
 export const DB_MIGRATIONS: SqliteMigration[] = [
@@ -324,6 +425,26 @@ export const DB_MIGRATIONS: SqliteMigration[] = [
         if (!stmt.step()) return false;
         const row = stmt.getAsObject() as { value?: string };
         return Number(row.value) >= 5;
+      } finally {
+        stmt.free();
+      }
+    },
+  },
+  {
+    version: 6,
+    name: '006_parts_next_change_dates',
+    sql: (db) => migratePartsToNextChangeModel(db),
+    isEquivalent: (db, existingTables) => {
+      if (!existingTables.has('parts') || !existingTables.has('settings')) return false;
+      const cols = getTableColumnNames(db, 'parts');
+      if (!cols.has('next_change_km') || !cols.has('next_change_date')) return false;
+      const stmt = db.prepare(
+        "SELECT value FROM settings WHERE key = 'schema_version' LIMIT 1"
+      );
+      try {
+        if (!stmt.step()) return false;
+        const row = stmt.getAsObject() as { value?: string };
+        return Number(row.value) >= 6;
       } finally {
         stmt.free();
       }

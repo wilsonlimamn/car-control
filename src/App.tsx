@@ -1,5 +1,16 @@
 import { Suspense, useEffect, useMemo, useRef, useState, useCallback } from 'react';
-import { BgStyleType, CategoryType, MaintenanceRecord, Part, PartWithStats, TabType, ThemeType, Vehicle } from './types';
+import {
+  BgStyleType,
+  CategoryType,
+  MaintenanceRecord,
+  PanelStyleType,
+  Part,
+  PartWithStats,
+  StealthAccentType,
+  TabType,
+  ThemeType,
+  Vehicle,
+} from './types';
 import type { GpsUiSnapshot } from './gps/types';
 import {
   initDatabase,
@@ -29,11 +40,18 @@ import {
   getPersistenceStatus,
   subscribePersistenceStatus,
   retryPersistDatabaseNow,
+  getDbClockAnchorDates,
+  syncClockAndRepairIfNeeded,
 } from './db/sqlite';
 import { consumePendingRestoreSuccessBanner } from './db/backupManager';
 import type { PersistenceStatus } from './db/types';
 import { buildSampleDataset } from './db/schema';
-import { calculatePartStats, getTodayIso, formatNumber } from './utils/calculations';
+import {
+  calculatePartStats,
+  DEFAULT_ALERT_WARNING_DAYS,
+  DEFAULT_ALERT_WARNING_KM,
+  formatNumber,
+} from './utils/calculations';
 import { clockSync, type ClockSnapshot } from './utils/clockSync';
 import { appUpdater, type AppUpdateState } from './utils/appUpdater';
 import {
@@ -50,6 +68,13 @@ import {
   setBootFatalError,
 } from './utils/diagnostics';
 import { ChunkErrorBoundary, lazyWithRetry } from './utils/lazyWithRetry';
+import {
+  applyPanelStyleAttributesToDocument,
+  clampHour,
+  readPanelStyleBootCache,
+  resolveEffectivePanelStyle,
+  syncPanelStyleBootCache,
+} from './utils/panelStyle';
 import { syncStatusBarTheme } from './utils/statusBar';
 import { Navigation } from './components/Navigation';
 import { AlertStrip, buildOrderedStripAlerts } from './components/AlertStrip';
@@ -90,6 +115,10 @@ const PartConfigModal = lazyWithRetry(
   () => import('./components/PartConfigModal').then((m) => ({ default: m.PartConfigModal })),
   'Configurar Peça'
 );
+const RenewPartModal = lazyWithRetry(
+  () => import('./components/RenewPartModal').then((m) => ({ default: m.RenewPartModal })),
+  'Registrar Troca'
+);
 
 function buildSamplePreviewDataset(): {
   vehicle: Vehicle;
@@ -110,13 +139,15 @@ function buildSamplePreviewDataset(): {
   const rawParts: Part[] = sample.parts.map((p, idx) => ({
     id: idx + 1,
     vehicle_id: 1,
-    name: p[0],
-    category: p[1],
-    interval_km: p[2],
-    interval_months: p[3],
+    name: p.name,
+    category: p.category,
+    interval_km: 0,
+    interval_months: 0,
     interval_days: 0,
-    last_change_km: p[4],
-    last_change_date: p[5],
+    last_change_km: p.last_change_km,
+    last_change_date: p.last_change_date,
+    next_change_km: p.next_change_km,
+    next_change_date: p.next_change_date,
     due_date: '',
   }));
   const history: MaintenanceRecord[] = sample.history.map((h, idx) => ({
@@ -170,17 +201,59 @@ function App() {
   const [history, setHistory] = useState<MaintenanceRecord[]>([]);
   const [clockSnapshot, setClockSnapshot] = useState<ClockSnapshot>(() => clockSync.getSnapshot());
   const [dismissedClockBanner, setDismissedClockBanner] = useState(false);
+  const [alertWarningKm, setAlertWarningKm] = useState<number>(DEFAULT_ALERT_WARNING_KM);
+  const [alertWarningDays, setAlertWarningDays] = useState<number>(DEFAULT_ALERT_WARNING_DAYS);
 
   const partsWithStats = useMemo<PartWithStats[]>(() => {
     if (!activeVehicle) return [];
-    // clockSnapshot.todayIso força recálculo automático ao virar o dia ou quando a central sincroniza o relógio
-    void clockSnapshot.todayIso;
-    return rawParts.map((p) => calculatePartStats(p, activeVehicle.current_km));
-  }, [rawParts, activeVehicle, clockSnapshot.todayIso]);
+    return rawParts.map((p) =>
+      calculatePartStats(
+        p,
+        activeVehicle.current_km,
+        new Date(clockSnapshot.effectiveNowMs),
+        alertWarningKm,
+        alertWarningDays,
+        { pauseDateAlerts: clockSnapshot.areDateAlertsPaused }
+      )
+    );
+  }, [
+    rawParts,
+    activeVehicle,
+    clockSnapshot.effectiveNowMs,
+    clockSnapshot.areDateAlertsPaused,
+    alertWarningKm,
+    alertWarningDays,
+  ]);
 
-  // Theme & Appearance
-  const [theme, setTheme] = useState<ThemeType>('amber');
-  const [bgStyle, setBgStyle] = useState<BgStyleType>('gradient');
+  // Theme, Panel Style & Appearance (hydrated immediately from boot cache to prevent flash)
+  const initialStyleCache = useMemo(() => readPanelStyleBootCache(), []);
+  const [theme, setTheme] = useState<ThemeType>(() => initialStyleCache?.theme || 'amber');
+  const [bgStyle, setBgStyle] = useState<BgStyleType>(() => initialStyleCache?.bgStyle || 'gradient');
+  const [panelStyle, setPanelStyle] = useState<PanelStyleType>(() => initialStyleCache?.panelStyle || 'default');
+  const [stealthAccent, setStealthAccent] = useState<StealthAccentType>(
+    () => initialStyleCache?.stealthAccent || 'phosphor'
+  );
+  const [autoStealthNight, setAutoStealthNight] = useState<boolean>(
+    () => initialStyleCache?.autoStealthNight ?? false
+  );
+  const [autoStealthStartHour, setAutoStealthStartHour] = useState<number>(
+    () => initialStyleCache?.autoStealthStartHour ?? 18
+  );
+  const [autoStealthEndHour, setAutoStealthEndHour] = useState<number>(
+    () => initialStyleCache?.autoStealthEndHour ?? 6
+  );
+
+  const effectivePanelStyle = useMemo<PanelStyleType>(
+    () =>
+      resolveEffectivePanelStyle(
+        panelStyle,
+        autoStealthNight,
+        autoStealthStartHour,
+        autoStealthEndHour,
+        clockSnapshot.effectiveNowMs
+      ),
+    [panelStyle, autoStealthNight, autoStealthStartHour, autoStealthEndHour, clockSnapshot.effectiveNowMs]
+  );
 
   // Lazy GPS state (populated only after app is open when GPS is enabled, or on demand in Ajustes)
   const [gpsSettingsEnabled, setGpsSettingsEnabled] = useState(false);
@@ -222,6 +295,7 @@ function App() {
   const [editingVehicle, setEditingVehicle] = useState<Vehicle | null>(null);
   const [isPartConfigOpen, setIsPartConfigOpen] = useState(false);
   const [editingPart, setEditingPart] = useState<PartWithStats | null>(null);
+  const [renewingPart, setRenewingPart] = useState<PartWithStats | null>(null);
 
   // Confirmation modal for lower odometer
   const [confirmData, setConfirmData] = useState<{
@@ -280,6 +354,13 @@ function App() {
     const st = await getSettings();
     setTheme(st.theme);
     setBgStyle(st.bgStyle);
+    setPanelStyle(st.panelStyle);
+    setStealthAccent(st.stealthAccent);
+    setAutoStealthNight(st.autoStealthNight);
+    setAutoStealthStartHour(st.autoStealthStartHour);
+    setAutoStealthEndHour(st.autoStealthEndHour);
+    setAlertWarningKm(st.alertWarningKm);
+    setAlertWarningDays(st.alertWarningDays);
     setGpsSettingsEnabled(Boolean(st.gpsEnabled));
     setGpsSnapshot((prev) => ({
       ...prev,
@@ -289,12 +370,8 @@ function App() {
       lastKmVehicleId: st.gpsLastKmVehicleId || null,
     }));
 
-    clockSync.seedAnchorDates([
-      st.gpsLastKmAt,
-      ...loadedParts.map((p) => p.last_change_date),
-      ...loadedParts.map((p) => p.due_date),
-      ...loadedHistory.map((h) => h.change_date),
-    ]);
+    const dbAnchorDates = await getDbClockAnchorDates();
+    clockSync.setDbAnchorDates(dbAnchorDates);
     setBackupReminderTick((t) => t + 1);
     return st;
   }, []);
@@ -330,6 +407,7 @@ function App() {
       isConsumptionModalOpen ||
       isVehicleModalOpen ||
       isPartConfigOpen ||
+      Boolean(renewingPart) ||
       confirmData.isOpen;
     appUpdater.setModalOrEditActive(anyModalOpen || isInputFocused);
   }, [
@@ -339,6 +417,7 @@ function App() {
     isConsumptionModalOpen,
     isVehicleModalOpen,
     isPartConfigOpen,
+    renewingPart,
     confirmData.isOpen,
     isInputFocused,
   ]);
@@ -369,14 +448,34 @@ function App() {
     });
   }, []);
 
+  const prevClockPausedRef = useRef<boolean>(clockSnapshot.areDateAlertsPaused);
+  const prevRawClockInvalidRef = useRef<boolean>(clockSnapshot.isRawSystemClockInvalid);
+
   useEffect(() => {
     return clockSync.subscribe((snap) => {
       setClockSnapshot(snap);
-      if (!snap.isSystemClockReset) {
+      if (snap.areDateAlertsPaused !== prevClockPausedRef.current) {
+        prevClockPausedRef.current = snap.areDateAlertsPaused;
         setDismissedClockBanner(false);
       }
     });
   }, []);
+
+  useEffect(() => {
+    const wasRawInvalid = prevRawClockInvalidRef.current;
+    prevRawClockInvalidRef.current = clockSnapshot.isRawSystemClockInvalid;
+    if (!isReady || isSamplePreviewMode) return;
+    if (wasRawInvalid && !clockSnapshot.isRawSystemClockInvalid) {
+      void syncClockAndRepairIfNeeded()
+        .then((res) => {
+          if (res.repaired) {
+            return reloadData();
+          }
+          return undefined;
+        })
+        .catch(() => {});
+    }
+  }, [isReady, isSamplePreviewMode, clockSnapshot.isRawSystemClockInvalid, reloadData]);
 
   // Register clean retry handler for the single HTML boot splash
   useEffect(() => {
@@ -467,14 +566,34 @@ function App() {
     };
   }, [bootAttempt, reloadData, outdatedWebView.outdated, bypassOldWebView]);
 
-  // Sync theme, bg-style, and Capacitor Android StatusBar
+  // Sync panel style, stealth accent, theme, bg-style, boot cache, and Capacitor Android StatusBar
   useEffect(() => {
-    document.documentElement.setAttribute('data-color-theme', theme);
-    document.documentElement.setAttribute('data-bg-style', bgStyle);
-    document.body.setAttribute('data-color-theme', theme);
-    document.body.setAttribute('data-bg-style', bgStyle);
-    void syncStatusBarTheme(theme, bgStyle);
-  }, [theme, bgStyle]);
+    applyPanelStyleAttributesToDocument({
+      effectivePanelStyle,
+      stealthAccent,
+      theme,
+      bgStyle,
+    });
+    syncPanelStyleBootCache({
+      panelStyle,
+      stealthAccent,
+      autoStealthNight,
+      autoStealthStartHour,
+      autoStealthEndHour,
+      theme,
+      bgStyle,
+    });
+    void syncStatusBarTheme(theme, bgStyle, effectivePanelStyle, stealthAccent);
+  }, [
+    panelStyle,
+    effectivePanelStyle,
+    stealthAccent,
+    autoStealthNight,
+    autoStealthStartHour,
+    autoStealthEndHour,
+    theme,
+    bgStyle,
+  ]);
 
   const ensureGpsTracker = useCallback(async (vehicleId: number | null) => {
     try {
@@ -542,21 +661,92 @@ function App() {
     await updateSetting('bgStyle', newBg);
   };
 
-  // Renew part ("Troquei")
-  const handleRenewPart = async (partId: number) => {
+  const handlePanelStyleChange = async (newStyle: PanelStyleType) => {
+    setPanelStyle(newStyle);
+    if (isSamplePreviewMode) return;
+    await updateSetting('panelStyle', newStyle);
+  };
+
+  const handleStealthAccentChange = async (newAccent: StealthAccentType) => {
+    setStealthAccent(newAccent);
+    if (isSamplePreviewMode) return;
+    await updateSetting('stealthAccent', newAccent);
+  };
+
+  const handleAutoStealthNightChange = async (enabled: boolean) => {
+    setAutoStealthNight(enabled);
+    if (isSamplePreviewMode) return;
+    await updateSetting('autoStealthNight', enabled ? '1' : '0');
+  };
+
+  const handleAutoStealthHoursChange = async (startHour: number, endHour: number) => {
+    const cleanStart = clampHour(startHour, 18);
+    const cleanEnd = clampHour(endHour, 6);
+    setAutoStealthStartHour(cleanStart);
+    setAutoStealthEndHour(cleanEnd);
+    if (isSamplePreviewMode) return;
+    await updateSetting('autoStealthStartHour', String(cleanStart));
+    await updateSetting('autoStealthEndHour', String(cleanEnd));
+  };
+
+  // Open "Troquei" modal for a part
+  const handleOpenRenewPart = useCallback(
+    (partId: number) => {
+      const target = partsWithStats.find((p) => p.id === partId) || null;
+      if (target) {
+        setRenewingPart(target);
+      }
+    },
+    [partsWithStats]
+  );
+
+  // Confirm "Troquei" modal save
+  const handleSaveRenewPart = async (data: {
+    partId: number;
+    changeKm: number;
+    changeDateIso: string;
+    nextChangeKm: number | null;
+    nextChangeDateIso: string;
+  }) => {
     if (!activeVehicle) return;
-    const today = getTodayIso();
     if (isSamplePreviewMode) {
+      const matched = rawParts.find((p) => p.id === data.partId);
       setRawParts((prev) =>
         prev.map((p) =>
-          p.id === partId
-            ? { ...p, last_change_km: activeVehicle.current_km, last_change_date: today }
+          p.id === data.partId
+            ? {
+                ...p,
+                last_change_km: data.changeKm,
+                last_change_date: data.changeDateIso,
+                next_change_km: data.nextChangeKm,
+                next_change_date: data.nextChangeDateIso,
+              }
             : p
         )
       );
+      if (matched) {
+        setHistory((prev) => [
+          {
+            id: Date.now(),
+            vehicle_id: activeVehicle.id,
+            part_name: matched.name,
+            change_km: data.changeKm,
+            change_date: data.changeDateIso,
+          },
+          ...prev,
+        ]);
+      }
+      setRenewingPart(null);
       return;
     }
-    await renewPart(partId, activeVehicle.current_km, today);
+    await renewPart(
+      data.partId,
+      data.changeKm,
+      data.changeDateIso,
+      data.nextChangeKm,
+      data.nextChangeDateIso
+    );
+    setRenewingPart(null);
     await reloadData();
   };
 
@@ -683,12 +873,10 @@ function App() {
   const handleSavePartConfig = async (data: {
     name: string;
     category: CategoryType;
-    interval_km: number;
-    interval_months: number;
-    interval_days: number;
     last_change_km: number;
     last_change_date: string;
-    due_date: string;
+    next_change_km: number | null;
+    next_change_date: string;
     partId?: number;
   }) => {
     if (!activeVehicle) return;
@@ -701,12 +889,10 @@ function App() {
                   ...p,
                   name: data.name,
                   category: data.category,
-                  interval_km: data.interval_km,
-                  interval_months: data.interval_months,
-                  interval_days: data.interval_days,
                   last_change_km: data.last_change_km,
                   last_change_date: data.last_change_date,
-                  due_date: data.due_date,
+                  next_change_km: data.next_change_km,
+                  next_change_date: data.next_change_date,
                 }
               : p
           )
@@ -719,12 +905,14 @@ function App() {
             vehicle_id: activeVehicle.id,
             name: data.name,
             category: data.category,
-            interval_km: data.interval_km,
-            interval_months: data.interval_months,
-            interval_days: data.interval_days,
+            interval_km: 0,
+            interval_months: 0,
+            interval_days: 0,
             last_change_km: data.last_change_km,
             last_change_date: data.last_change_date,
-            due_date: data.due_date,
+            next_change_km: data.next_change_km,
+            next_change_date: data.next_change_date,
+            due_date: '',
           },
         ]);
       }
@@ -737,24 +925,20 @@ function App() {
         data.partId,
         data.name,
         data.category,
-        data.interval_km,
-        data.interval_months,
         data.last_change_km,
         data.last_change_date,
-        data.interval_days,
-        data.due_date
+        data.next_change_km,
+        data.next_change_date
       );
     } else {
       await createPart(
         activeVehicle.id,
         data.name,
         data.category,
-        data.interval_km,
-        data.interval_months,
         data.last_change_km,
         data.last_change_date,
-        data.interval_days,
-        data.due_date
+        data.next_change_km,
+        data.next_change_date
       );
     }
     setEditingPart(null);
@@ -866,7 +1050,7 @@ function App() {
         isSamplePreviewMode,
         onExitSampleMode: exitSamplePreviewMode,
         onRenewPart: (partId) => {
-          void handleRenewPart(partId);
+          handleOpenRenewPart(partId);
         },
         onGoToParts: () => setCurrentTab('parts'),
       }),
@@ -888,6 +1072,7 @@ function App() {
       handleGoToBackups,
       isSamplePreviewMode,
       exitSamplePreviewMode,
+      handleOpenRenewPart,
     ]
   );
 
@@ -979,7 +1164,11 @@ function App() {
       >
         {systemAlertsOnly.length > 0 && (
           <div className="max-w-4xl mx-auto px-4 pt-4">
-            <AlertStrip alerts={systemAlertsOnly} onGoToParts={() => {}} />
+            <AlertStrip
+              alerts={systemAlertsOnly}
+              panelStyle={effectivePanelStyle}
+              onGoToParts={() => {}}
+            />
           </div>
         )}
         <ChunkErrorBoundary fallbackLabel="Não foi possível abrir o cadastro inicial">
@@ -1006,8 +1195,10 @@ function App() {
     );
   }
 
-  // Count alert parts (>= 80% wear)
-  const alertCount = partsWithStats.filter((p) => p.wearPercent >= 80).length;
+  // Contagem de peças vencidas ou próximas do vencimento
+  const alertCount = partsWithStats.filter(
+    (p) => p.status === 'expired' || p.status === 'warning'
+  ).length;
 
   return (
     <div className="cockpit-screen-min-h w-full flex flex-col cockpit-text-primary font-sans">
@@ -1017,17 +1208,22 @@ function App() {
         onSelectTab={(tab) => setCurrentTab(tab)}
         alertCount={alertCount}
         clockSnapshot={clockSnapshot}
+        panelStyle={effectivePanelStyle}
       />
 
       {/* Main Content Area */}
       <main
-        className={`cockpit-main flex-1 flex flex-col justify-start ${
-          currentTab === 'home' ? 'cockpit-main-home' : ''
+        className={`cockpit-main flex-1 flex flex-col justify-start min-h-0 ${
+          currentTab === 'home' ? 'cockpit-main-home' : 'cockpit-main-scroll'
         }`}
       >
         {currentTab !== 'home' && systemAlertsOnly.length > 0 && (
-          <div className="mb-3 max-w-5xl mx-auto w-full">
-            <AlertStrip alerts={systemAlertsOnly} onGoToParts={() => setCurrentTab('parts')} />
+          <div className="mb-3 max-w-5xl mx-auto w-full shrink-0">
+            <AlertStrip
+              alerts={systemAlertsOnly}
+              panelStyle={effectivePanelStyle}
+              onGoToParts={() => setCurrentTab('parts')}
+            />
           </div>
         )}
         <ChunkErrorBoundary fallbackLabel="Não foi possível abrir esta aba agora">
@@ -1038,6 +1234,8 @@ function App() {
                 parts={partsWithStats}
                 stripAlerts={stripAlerts}
                 gpsSnapshot={isSamplePreviewMode ? null : gpsSnapshot}
+                panelStyle={effectivePanelStyle}
+                stealthAccent={stealthAccent}
                 onOpenFuelModal={() => setIsFuelModalOpen(true)}
                 onOpenFuelLevelModal={() => setIsFuelLevelModalOpen(true)}
                 onOpenConsumptionModal={() => setIsConsumptionModalOpen(true)}
@@ -1050,7 +1248,7 @@ function App() {
               <PartsView
                 parts={partsWithStats}
                 clockSnapshot={clockSnapshot}
-                onRenewPart={handleRenewPart}
+                onRenewPart={handleOpenRenewPart}
                 onOpenConfigPart={(part) => {
                   setEditingPart(part);
                   setIsPartConfigOpen(true);
@@ -1086,6 +1284,12 @@ function App() {
               <SettingsView
                 currentTheme={theme}
                 currentBgStyle={bgStyle}
+                currentPanelStyle={panelStyle}
+                effectivePanelStyle={effectivePanelStyle}
+                currentStealthAccent={stealthAccent}
+                autoStealthNight={autoStealthNight}
+                autoStealthStartHour={autoStealthStartHour}
+                autoStealthEndHour={autoStealthEndHour}
                 activeVehicle={activeVehicle}
                 gpsSnapshot={isSamplePreviewMode ? null : gpsSnapshot}
                 clockSnapshot={clockSnapshot}
@@ -1093,6 +1297,10 @@ function App() {
                 onEnsureGpsTracker={() => ensureGpsTracker(activeVehicle.id)}
                 onThemeChange={handleThemeChange}
                 onBgStyleChange={handleBgStyleChange}
+                onPanelStyleChange={handlePanelStyleChange}
+                onStealthAccentChange={handleStealthAccentChange}
+                onAutoStealthNightChange={handleAutoStealthNightChange}
+                onAutoStealthHoursChange={handleAutoStealthHoursChange}
                 onReloadData={reloadData}
               />
             )}
@@ -1111,6 +1319,7 @@ function App() {
           setIsConsumptionModalOpen(false);
           setIsVehicleModalOpen(false);
           setIsPartConfigOpen(false);
+          setRenewingPart(null);
           setConfirmData((prev) => ({ ...prev, isOpen: false }));
         }}
       >
@@ -1134,6 +1343,7 @@ function App() {
               title="Atualizar Odômetro"
               subtitle={`Odômetro atual registrado: ${formatNumber(activeVehicle.current_km)} km`}
               initialValue={activeVehicle.current_km}
+              mode="km"
               unit="km"
               allowDecimals={false}
               deductFuelOption={{
@@ -1195,6 +1405,16 @@ function App() {
               }}
               onSave={handleSavePartConfig}
               onDelete={handleDeletePart}
+            />
+          )}
+
+          {renewingPart && (
+            <RenewPartModal
+              isOpen={Boolean(renewingPart)}
+              part={renewingPart}
+              currentVehicleKm={activeVehicle.current_km}
+              onClose={() => setRenewingPart(null)}
+              onSave={handleSaveRenewPart}
             />
           )}
 

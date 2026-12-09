@@ -277,9 +277,15 @@ export async function getParts(vehicleId: number): Promise<Part[]> {
   return store.getParts(vehicleId);
 }
 
-export async function renewPart(partId: number, currentKm: number, currentDate: string): Promise<void> {
+export async function renewPart(
+  partId: number,
+  changeKm: number,
+  changeDate: string,
+  nextChangeKm: number | null,
+  nextChangeDate: string
+): Promise<void> {
   const store = await getReadyStore();
-  await store.renewPart(partId, currentKm, currentDate);
+  await store.renewPart(partId, changeKm, changeDate, nextChangeKm, nextChangeDate);
   scheduleAutoBackup(store);
 }
 
@@ -287,24 +293,20 @@ export async function updatePart(
   partId: number,
   name: string,
   category: CategoryType,
-  interval_km: number,
-  interval_months: number,
   last_change_km: number,
   last_change_date: string,
-  interval_days = 0,
-  due_date = ''
+  next_change_km: number | null,
+  next_change_date: string
 ): Promise<void> {
   const store = await getReadyStore();
   await store.updatePart(
     partId,
     name,
     category,
-    interval_km,
-    interval_months,
     last_change_km,
     last_change_date,
-    interval_days,
-    due_date
+    next_change_km,
+    next_change_date
   );
   scheduleAutoBackup(store);
 }
@@ -313,24 +315,20 @@ export async function createPart(
   vehicleId: number,
   name: string,
   category: CategoryType,
-  interval_km: number,
-  interval_months: number,
   last_change_km: number,
   last_change_date: string,
-  interval_days = 0,
-  due_date = ''
+  next_change_km: number | null,
+  next_change_date: string
 ): Promise<void> {
   const store = await getReadyStore();
   await store.createPart(
     vehicleId,
     name,
     category,
-    interval_km,
-    interval_months,
     last_change_km,
     last_change_date,
-    interval_days,
-    due_date
+    next_change_km,
+    next_change_date
   );
   scheduleAutoBackup(store);
 }
@@ -358,6 +356,16 @@ export async function updateSetting(
   const store = await getReadyStore();
   await store.updateSetting(key, val);
   scheduleAutoBackup(store);
+}
+
+export async function getDbClockAnchorDates(): Promise<string[]> {
+  const store = await getReadyStore();
+  return store.getDbClockAnchorDates();
+}
+
+export async function syncClockAndRepairIfNeeded(): Promise<{ repaired: boolean }> {
+  const store = await getReadyStore();
+  return store.syncClockAndRepairIfNeeded();
 }
 
 export async function createTrip(
@@ -587,9 +595,11 @@ export async function restoreLatestAutoBackup(
 export function exportCsvReport(
   vehicle: Vehicle,
   parts: Part[],
-  history: MaintenanceRecord[]
+  history: MaintenanceRecord[],
+  warningKm?: number,
+  warningDays?: number
 ): string {
-  return buildCsvReport(vehicle, parts, history);
+  return buildCsvReport(vehicle, parts, history, warningKm, warningDays);
 }
 
 export async function saveCsvReportToDeviceFolder(

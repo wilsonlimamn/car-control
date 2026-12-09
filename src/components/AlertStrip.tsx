@@ -12,7 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import type { PersistenceStatus } from '../db/types';
-import type { PartWithStats } from '../types';
+import type { PanelStyleType, PartWithStats } from '../types';
 import type { AppUpdateState } from '../utils/appUpdater';
 import type { ClockSnapshot } from '../utils/clockSync';
 import { ExpandableText } from './ExpandableText';
@@ -184,15 +184,20 @@ export function buildOrderedStripAlerts(input: BuildStripAlertsInput): StripAler
     });
   }
 
-  if (input.clockSnapshot.isSystemClockReset && !input.dismissedClockBanner) {
+  if (
+    (input.clockSnapshot.areDateAlertsPaused || input.clockSnapshot.isSystemClockReset) &&
+    !input.dismissedClockBanner
+  ) {
     items.push({
       id: 'sys-clock-reset',
       priority: 40,
       kind: 'system',
       tone: 'warn',
       icon: 'clock',
-      title: `Relógio zerado — usando ${input.clockSnapshot.dateText}`,
-      detail: 'Sincroniza sozinho ao conectar à internet ou GPS.',
+      title: 'Relógio do aparelho desajustado: alertas por data pausados',
+      detail: input.clockSnapshot.dbAnchorDateIso
+        ? `Referência: ${input.clockSnapshot.dateText}. Alertas por km continuam ativos.`
+        : 'Alertas por km continuam ativos; retoma automaticamente com internet ou GPS.',
       primaryAction: {
         label: 'Atualizar',
         onClick: input.onRefreshClock,
@@ -312,14 +317,18 @@ export function buildOrderedStripAlerts(input: BuildStripAlertsInput): StripAler
 interface AlertStripProps {
   alerts: StripAlertItem[];
   persistenceStatus?: PersistenceStatus;
+  panelStyle?: PanelStyleType;
   onGoToParts: () => void;
 }
 
 export const AlertStrip: React.FC<AlertStripProps> = ({
   alerts,
+  panelStyle = 'default',
   onGoToParts,
 }) => {
   const [expanded, setExpanded] = useState(false);
+  const isDismissLabel = (label: string) =>
+    label === 'Fechar' || label === 'Entendi';
 
   const renderIcon = (item: StripAlertItem) => {
     switch (item.icon) {
@@ -378,9 +387,15 @@ export const AlertStrip: React.FC<AlertStripProps> = ({
 
   // 4. "Tudo em dia", somente quando não houver nenhum aviso/alerta acima
   if (alerts.length === 0) {
+    const okBtnClass =
+      panelStyle === 'stealth'
+        ? 'cockpit-btn-primary'
+        : panelStyle === 'scandi'
+        ? 'cockpit-btn-secondary'
+        : 'bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl shadow-sm';
     return (
       <section aria-label="Avisos e alertas" className="w-full shrink-0 cockpit-alert-strip-shell">
-        <div className="cockpit-alert-ok cockpit-alert-strip-pad w-full rounded-2xl flex items-center justify-between space-x-3 min-w-0">
+        <div className="cockpit-alert-ok cockpit-alert-strip-box cockpit-alert-strip-pad w-full flex items-center justify-between space-x-3 min-w-0">
           <div className="flex items-center space-x-3 min-w-0 flex-1">
             <div className="cockpit-alert-icon-box rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-sm">
               <Check size={26} strokeWidth={3.2} />
@@ -397,7 +412,7 @@ export const AlertStrip: React.FC<AlertStripProps> = ({
           <button
             type="button"
             onClick={onGoToParts}
-            className="cockpit-alert-btn px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-[15px] transition-all active:scale-95 flex items-center space-x-1.5 shrink-0 shadow-sm"
+            className={`cockpit-alert-btn px-4 font-black text-[15px] transition-all active:scale-95 flex items-center space-x-1.5 shrink-0 ${okBtnClass}`}
           >
             <span>Ver peças</span>
             <ArrowRight size={18} strokeWidth={2.8} />
@@ -418,7 +433,7 @@ export const AlertStrip: React.FC<AlertStripProps> = ({
       <div
         className={`${getContainerClass(
           top.tone
-        )} cockpit-alert-strip-pad w-full rounded-2xl flex flex-col transition-all`}
+        )} cockpit-alert-strip-box cockpit-alert-strip-pad w-full flex flex-col transition-all`}
       >
         {/* Linha principal (sempre visível; quando há >1, mostra o mais importante + "+N") */}
         <div className="flex items-center justify-between space-x-2.5 min-w-0">
@@ -454,7 +469,11 @@ export const AlertStrip: React.FC<AlertStripProps> = ({
                 type="button"
                 disabled={top.primaryAction.disabled}
                 onClick={top.primaryAction.onClick}
-                className="cockpit-alert-btn px-3.5 rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] font-black text-[14px] sm:text-[15px] transition-all active:scale-95 flex items-center justify-center shrink-0 disabled:opacity-60 shadow-sm"
+                className={`${
+                  isDismissLabel(top.primaryAction.label)
+                    ? 'cockpit-btn-alert-close'
+                    : 'cockpit-btn-primary'
+                } cockpit-alert-btn px-3.5 font-black text-[14px] sm:text-[15px] transition-all active:scale-95 flex items-center justify-center shrink-0 disabled:opacity-60`}
               >
                 {top.primaryAction.label}
               </button>
@@ -467,7 +486,7 @@ export const AlertStrip: React.FC<AlertStripProps> = ({
                 aria-expanded={expanded}
                 aria-label={expanded ? 'Recolher lista de avisos' : `Ver mais ${extraCount} avisos`}
                 onClick={() => setExpanded((prev) => !prev)}
-                className="cockpit-btn-secondary cockpit-alert-btn px-3.5 rounded-xl font-black text-[15px] font-mono-numbers flex items-center space-x-1 shrink-0 active:scale-95 transition-all"
+                className="cockpit-btn-secondary cockpit-alert-btn px-3.5 font-black text-[15px] font-mono-numbers flex items-center space-x-1 shrink-0 active:scale-95 transition-all"
               >
                 {expanded ? <X size={18} /> : <span>+{extraCount}</span>}
               </button>
@@ -477,7 +496,11 @@ export const AlertStrip: React.FC<AlertStripProps> = ({
                   type="button"
                   disabled={top.secondaryAction.disabled}
                   onClick={top.secondaryAction.onClick}
-                  className="cockpit-btn-secondary cockpit-alert-btn px-3.5 rounded-xl font-black text-[14px] sm:text-[15px] flex items-center justify-center shrink-0 active:scale-95 transition-all disabled:opacity-60"
+                  className={`${
+                    isDismissLabel(top.secondaryAction.label)
+                      ? 'cockpit-btn-alert-close'
+                      : 'cockpit-btn-secondary'
+                  } cockpit-alert-btn px-3.5 font-black text-[14px] sm:text-[15px] flex items-center justify-center shrink-0 active:scale-95 transition-all disabled:opacity-60`}
                 >
                   {top.secondaryAction.label}
                 </button>
@@ -524,7 +547,11 @@ export const AlertStrip: React.FC<AlertStripProps> = ({
                     type="button"
                     disabled={item.primaryAction.disabled}
                     onClick={item.primaryAction.onClick}
-                    className="cockpit-btn-secondary min-h-[44px] px-3 rounded-lg font-black text-[14px] shrink-0 active:scale-95"
+                    className={`${
+                      isDismissLabel(item.primaryAction.label)
+                        ? 'cockpit-btn-alert-close'
+                        : 'cockpit-btn-secondary'
+                    } min-h-[44px] px-3 font-black text-[14px] shrink-0 active:scale-95`}
                   >
                     {item.primaryAction.label}
                   </button>

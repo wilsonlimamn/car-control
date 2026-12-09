@@ -229,8 +229,8 @@ describe('Fluxo real de validação e restauração segura (SqlJsStore)', () => 
     const active = await store.getActiveVehicle();
     expect(active?.current_km).toBe(78450);
     const parts = await store.getParts(active!.id);
-    expect(parts[0].interval_days).toBe(0);
-    expect(parts[0].due_date).toBe('');
+    expect(parts[0].next_change_km).toBe(80000);
+    expect(parts[0].next_change_date).toBe('2026-07-01');
   });
 
   it('executa rollback automático no restoreSqliteBinary de sqlite.ts se a gravação falhar e exibe banner ao dar certo', async () => {
