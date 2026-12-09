@@ -820,6 +820,19 @@ function App() {
     await reloadData();
   };
 
+  // Direct fuel level slide/drag update from TankBar (no modal)
+  const handleDirectFuelLevelChange = async (litros: number) => {
+    if (!activeVehicle) return;
+    const clamped = Math.min(activeVehicle.tank_capacity, Math.max(0, Math.round(litros * 10) / 10));
+    setActiveVehicleState((prev) => (prev ? { ...prev, fuel_level: clamped } : prev));
+    setVehicles((prev) =>
+      prev.map((v) => (v.id === activeVehicle.id ? { ...v, fuel_level: clamped } : v))
+    );
+    if (isSamplePreviewMode) return;
+    await updateFuelLevel(activeVehicle.id, clamped);
+    await reloadData();
+  };
+
   // Consumption update
   const handleConfirmConsumption = async (consumption: number) => {
     if (!activeVehicle) return;
@@ -1238,6 +1251,7 @@ function App() {
                 stealthAccent={stealthAccent}
                 onOpenFuelModal={() => setIsFuelModalOpen(true)}
                 onOpenFuelLevelModal={() => setIsFuelLevelModalOpen(true)}
+                onChangeFuelLevel={handleDirectFuelLevelChange}
                 onOpenConsumptionModal={() => setIsConsumptionModalOpen(true)}
                 onOpenKmModal={() => setIsKmModalOpen(true)}
                 onGoToParts={() => setCurrentTab('parts')}

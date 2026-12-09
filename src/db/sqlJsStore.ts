@@ -860,7 +860,8 @@ export class SqlJsStore implements DataStore {
     const db = this.getDb();
     db.run('UPDATE vehicles SET fuel_level = ? WHERE id = ?', [fuelLevel, vehicleId]);
     this.recordActivityTimestamp(db, 'lastFuelAt', true);
-    this.schedulePersist();
+    this.dirty = true;
+    await this.flushPersist();
   }
 
   public async addFuel(vehicleId: number, addedLitros: number): Promise<void> {

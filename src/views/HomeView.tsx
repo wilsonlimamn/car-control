@@ -29,6 +29,7 @@ interface HomeViewProps {
   stealthAccent?: StealthAccentType;
   onOpenFuelModal: () => void;
   onOpenFuelLevelModal?: () => void;
+  onChangeFuelLevel?: (liters: number) => void;
   onOpenConsumptionModal?: () => void;
   onOpenKmModal: () => void;
   onGoToParts: () => void;
@@ -43,17 +44,26 @@ export const HomeView: React.FC<HomeViewProps> = ({
   stealthAccent = 'phosphor',
   onOpenFuelModal,
   onOpenFuelLevelModal,
+  onChangeFuelLevel,
   onOpenConsumptionModal,
   onOpenKmModal,
   onGoToParts,
 }) => {
+  const [dragFuelLiters, setDragFuelLiters] = React.useState<number | null>(null);
+
+  React.useEffect(() => {
+    setDragFuelLiters(null);
+  }, [vehicle.id]);
+
   // Autonomia calculation (considerando distância GPS pendente abaixo de 1 km para atualizar em tempo real)
   const pendingSubKm =
     gpsSnapshot?.enabled && gpsSnapshot.pendingKmM > 0 ? gpsSnapshot.pendingKmM / 1000 : 0;
   const liveConsumedL =
     vehicle.avg_consumption > 0 ? pendingSubKm / vehicle.avg_consumption : 0;
-  const fuelLiters = Math.max(0, vehicle.fuel_level - liveConsumedL);
+  const baseFuelLiters = Math.max(0, vehicle.fuel_level - liveConsumedL);
   const tankCapacity = Math.max(1, vehicle.tank_capacity);
+  const fuelLiters =
+    dragFuelLiters !== null ? Math.min(tankCapacity, Math.max(0, dragFuelLiters)) : baseFuelLiters;
   const fuelPercent = Math.min(100, Math.max(0, (fuelLiters / tankCapacity) * 100));
   const estimatedRangeKm = Math.round(fuelLiters * vehicle.avg_consumption);
   const isFuelLow = fuelPercent < 20;
@@ -255,6 +265,15 @@ export const HomeView: React.FC<HomeViewProps> = ({
             tankCapacity={vehicle.tank_capacity}
             isFuelLow={isFuelLow}
             stealthAccent={stealthAccent}
+            interactive={Boolean(onChangeFuelLevel)}
+            onSlidePreview={setDragFuelLiters}
+            onSlideCommit={(targetVisibleLiters) => {
+              const targetStored = Math.min(
+                tankCapacity,
+                Math.max(0, Math.round((targetVisibleLiters + liveConsumedL) * 10) / 10)
+              );
+              onChangeFuelLevel?.(targetStored);
+            }}
           />
 
           {/* Botões "Abastecimento" e "Ajustar L" */}
